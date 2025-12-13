@@ -4,7 +4,6 @@ import 'dart:ui';
 
 import 'package:flutter/material.dart';
 import 'package:photo_manager/photo_manager.dart';
-import 'package:photo_view/photo_view.dart';
 
 import '../../media/media_item.dart';
 import '../../media/media_repository.dart';
@@ -34,14 +33,12 @@ Future<void> showViewerFileInfoSheet({
 class ViewerFileInfoSwipeWrapper extends StatefulWidget {
   const ViewerFileInfoSwipeWrapper({
     super.key,
-    required this.controller,
     required this.repository,
     required this.item,
     required this.thumbnail,
     required this.child,
   });
 
-  final PhotoViewController controller;
   final MediaRepository repository;
   final MediaItem item;
   final ImageProvider thumbnail;
@@ -54,66 +51,37 @@ class ViewerFileInfoSwipeWrapper extends StatefulWidget {
 
 class _ViewerFileInfoSwipeWrapperState
     extends State<ViewerFileInfoSwipeWrapper> {
-  StreamSubscription<PhotoViewControllerValue>? _controllerSub;
-  double? _baseScale;
-  double? _currentScale;
-
   int? _activePointer;
-  Offset? _downPosition;
+  Offset? _startPosition;
   Offset? _lastPosition;
-  Duration? _downTimestamp;
   bool _multiTouch = false;
   bool _sheetOpen = false;
-
-  bool get _isZoomed {
-    final base = _baseScale;
-    final current = _currentScale;
-    if (base == null || current == null) return false;
-    return (current - base).abs() > 0.02;
-  }
 
   @override
   void initState() {
     super.initState();
-    _controllerSub = widget.controller.outputStateStream.listen((value) {
-      final scale = value.scale;
-      if (scale == null) return;
-      _baseScale ??= scale;
-      _currentScale = scale;
-    });
   }
 
   @override
   void didUpdateWidget(covariant ViewerFileInfoSwipeWrapper oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.controller == widget.controller) return;
-    _controllerSub?.cancel();
-    _baseScale = null;
-    _currentScale = null;
-    _controllerSub = widget.controller.outputStateStream.listen((value) {
-      final scale = value.scale;
-      if (scale == null) return;
-      _baseScale ??= scale;
-      _currentScale = scale;
-    });
   }
 
   @override
   void dispose() {
-    unawaited(_controllerSub?.cancel());
     super.dispose();
   }
 
   void _handlePointerDown(PointerDownEvent event) {
+    if (_sheetOpen) return;
     if (_activePointer != null) {
       _multiTouch = true;
       return;
     }
-    _multiTouch = false;
+
     _activePointer = event.pointer;
-    _downPosition = event.position;
+    _startPosition = event.position;
     _lastPosition = event.position;
-    _downTimestamp = event.timeStamp;
   }
 
   void _handlePointerMove(PointerMoveEvent event) {
@@ -129,33 +97,32 @@ class _ViewerFileInfoSwipeWrapperState
   void _handlePointerUp(PointerUpEvent event) {
     if (_activePointer != event.pointer) return;
 
-    final start = _downPosition;
+    final start = _startPosition;
     final end = _lastPosition;
-    final startStamp = _downTimestamp;
+    final multiTouch = _multiTouch;
     _resetPointerTracking();
 
-    if (_multiTouch) return;
     if (_sheetOpen) return;
-    if (_isZoomed) return;
-    if (start == null || end == null || startStamp == null) return;
+    if (multiTouch) return;
+    if (start == null || end == null) return;
 
     final delta = end - start;
-    final elapsedMs = (event.timeStamp - startStamp).inMilliseconds;
-    if (elapsedMs <= 0) return;
+    const minUpDistance = 36.0;
+    const extraVerticalBias = 18.0;
 
-    final velocityY = delta.dy / (elapsedMs / 1000.0);
-    final swipedUp = delta.dy < -72 && velocityY < -300;
-    final mostlyVertical = delta.dx.abs() < 90;
-    if (!swipedUp || !mostlyVertical) return;
+    final dy = delta.dy;
+    final dx = delta.dx.abs();
+
+    final isSwipeUp = dy <= -minUpDistance && (-dy) > (dx + extraVerticalBias);
+    if (!isSwipeUp) return;
 
     unawaited(_openSheet());
   }
 
   void _resetPointerTracking() {
     _activePointer = null;
-    _downPosition = null;
+    _startPosition = null;
     _lastPosition = null;
-    _downTimestamp = null;
     _multiTouch = false;
   }
 
@@ -180,8 +147,8 @@ class _ViewerFileInfoSwipeWrapperState
       behavior: HitTestBehavior.translucent,
       onPointerDown: _handlePointerDown,
       onPointerMove: _handlePointerMove,
-      onPointerUp: _handlePointerUp,
       onPointerCancel: _handlePointerCancel,
+      onPointerUp: _handlePointerUp,
       child: widget.child,
     );
   }

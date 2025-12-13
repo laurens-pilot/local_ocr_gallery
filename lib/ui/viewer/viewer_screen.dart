@@ -199,7 +199,6 @@ class _PhotoViewerState extends State<_PhotoViewer> {
   static final Map<String, bool> _hasTextCache = <String, bool>{};
 
   final MobileOcr _ocrPlugin = MobileOcr();
-  final PhotoViewController _photoViewController = PhotoViewController();
   ImageProvider? _fullImage;
   String? _unavailableMessage;
   bool _showBusyIndicator = false;
@@ -521,7 +520,6 @@ class _PhotoViewerState extends State<_PhotoViewer> {
     if (_displayImageStream != null && existingListener != null) {
       _displayImageStream!.removeListener(existingListener);
     }
-    _photoViewController.dispose();
     _motionController?.dispose();
     super.dispose();
   }
@@ -535,7 +533,6 @@ class _PhotoViewerState extends State<_PhotoViewer> {
     return Hero(
       tag: widget.item.id,
       child: ViewerFileInfoSwipeWrapper(
-        controller: _photoViewController,
         repository: widget.repository,
         item: widget.item,
         thumbnail: _heroThumb,
@@ -545,7 +542,6 @@ class _PhotoViewerState extends State<_PhotoViewer> {
             ColoredBox(
               color: Colors.black,
               child: PhotoView.customChild(
-                controller: _photoViewController,
                 backgroundDecoration: const BoxDecoration(color: Colors.black),
                 minScale: PhotoViewComputedScale.contained,
                 maxScale: PhotoViewComputedScale.covered * 3,
