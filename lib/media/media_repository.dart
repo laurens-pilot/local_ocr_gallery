@@ -7,9 +7,17 @@ import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:photo_manager/photo_manager.dart';
 
+import '../local_settings.dart';
 import '../perf/perf_stats.dart';
 import 'media_item.dart';
 import 'thumbnail_cache.dart';
+
+class GalleryAlbum {
+  const GalleryAlbum({required this.id, required this.name});
+
+  final String id;
+  final String name;
+}
 
 class MediaRepository {
   MediaRepository({required this.perfStats});
@@ -39,10 +47,21 @@ class MediaRepository {
   final isLoadingNotifier = ValueNotifier<bool>(false);
   final isLoadingMoreNotifier = ValueNotifier<bool>(false);
   final errorNotifier = ValueNotifier<String?>(null);
+  final albumsNotifier = ValueNotifier<List<GalleryAlbum>>(const []);
 
-  AssetPathEntity? _allPath;
+  /// Raw persisted album selection:
+  /// - `null` means "unset" (will resolve to a default on next reload).
+  /// - A set containing [LocalSettings.galleryAlbumAll] means "All photos".
+  /// - Any other values are treated as `AssetPathEntity.id` entries and can be combined.
+  final albumSelectionNotifier = ValueNotifier<Set<String>?>(null);
+
+  List<AssetPathEntity> _activePaths = const [];
+  bool _isAllSelection = true;
+  final _albumPathsById = <String, AssetPathEntity>{};
+  Set<String>? _albumIdsOrAllSelection;
   int _nextRangeStart = 0;
   int _assetCount = 0;
+  int _consumedFromPaths = 0;
   bool _initStarted = false;
   Future<void>? _loadMoreFuture;
   Future<void>? _reloadFuture;
@@ -53,15 +72,23 @@ class MediaRepository {
   final _thumbInFlightByKey = <String, Future<Uint8List>>{};
   late final ThumbnailCache _thumbnailCache;
   Future<void>? _thumbnailCacheInitFuture;
+  final _seenEntityIds = <String>{};
+
+  final _pathBuffers = <String, List<AssetEntity>>{};
+  final _pathBufferIndex = <String, int>{};
+  final _pathNextOffset = <String, int>{};
+  final _pathAssetCounts = <String, int>{};
 
   Timer? _changeDebounceTimer;
   bool _changeCallbackRegistered = false;
   bool _changeNotifyStarted = false;
   late final ValueChanged<MethodCall> _changeCallback = _onLibraryChanged;
 
-  Future<void> init() async {
+  Future<void> init({List<String>? initialAlbumIdsOrAll}) async {
     if (_initStarted) return;
     _initStarted = true;
+    _albumIdsOrAllSelection = initialAlbumIdsOrAll?.toSet();
+    albumSelectionNotifier.value = _albumIdsOrAllSelection;
     await requestPermissionAgain();
   }
 
@@ -79,6 +106,18 @@ class MediaRepository {
 
   Future<void> refresh() => _reloadLibrary(requestPermission: false);
 
+  Future<void> selectAlbumAll() =>
+      _setAlbumSelection({LocalSettings.galleryAlbumAll});
+
+  Future<void> setAlbumSelection(Set<String> albumIds) =>
+      _setAlbumSelection(albumIds);
+
+  Future<void> _setAlbumSelection(Set<String>? albumIdsOrAll) async {
+    _albumIdsOrAllSelection = albumIdsOrAll;
+    albumSelectionNotifier.value = albumIdsOrAll;
+    await _reloadLibrary(requestPermission: false);
+  }
+
   Future<void> loadMore() async {
     final reloadFuture = _reloadFuture;
     if (reloadFuture != null) return reloadFuture;
@@ -86,9 +125,12 @@ class MediaRepository {
     final existing = _loadMoreFuture;
     if (existing != null) return existing;
 
-    final allPath = _allPath;
-    if (allPath == null) return;
-    if (_nextRangeStart >= _assetCount) return;
+    if (_assetCount == 0) return;
+    if (_isAllSelection) {
+      if (_nextRangeStart >= _assetCount) return;
+    } else {
+      if (_consumedFromPaths >= _assetCount) return;
+    }
 
     isLoadingMoreNotifier.value = true;
     final future = _loadMorePage();
@@ -340,18 +382,94 @@ class MediaRepository {
       return;
     }
 
-    _allPath = allPath;
-    _assetCount = await allPath.assetCountAsync;
+    final albumPaths = await _fetchAlbumPaths();
+    _albumPathsById
+      ..clear()
+      ..addEntries(albumPaths.map((path) => MapEntry(path.id, path)));
+    albumsNotifier.value = List.unmodifiable(
+      albumPaths.map((path) => GalleryAlbum(id: path.id, name: path.name)),
+    );
+
+    final resolvedSelection = _resolveAlbumSelection(albumPaths: albumPaths);
+    _albumIdsOrAllSelection = resolvedSelection;
+    albumSelectionNotifier.value = resolvedSelection;
+
+    _isAllSelection = resolvedSelection.contains(LocalSettings.galleryAlbumAll);
+    _activePaths = _isAllSelection
+        ? [allPath]
+        : resolvedSelection
+              .map((id) => _albumPathsById[id])
+              .whereType<AssetPathEntity>()
+              .toList(growable: false);
+
+    final pathCounts = <String, int>{};
+    for (final path in _activePaths) {
+      pathCounts[path.id] = await path.assetCountAsync;
+    }
+    _pathAssetCounts
+      ..clear()
+      ..addAll(pathCounts);
+
+    _assetCount = _isAllSelection
+        ? await allPath.assetCountAsync
+        : pathCounts.values.fold(0, (sum, v) => sum + v);
     _nextRangeStart = 0;
+    _consumedFromPaths = 0;
     _entitiesById.clear();
+    _seenEntityIds.clear();
+    _pathBuffers.clear();
+    _pathBufferIndex.clear();
+    _pathNextOffset.clear();
     itemsNotifier.value = const [];
 
     for (var i = 0; i < _initialRefreshPages; i++) {
-      final before = _nextRangeStart;
+      final before = _isAllSelection ? _nextRangeStart : _consumedFromPaths;
       await _loadMorePage();
-      if (_nextRangeStart == before) break;
+      if (_isAllSelection) {
+        if (_nextRangeStart == before) break;
+      } else {
+        if (_consumedFromPaths == before) break;
+      }
     }
   }
+
+  Set<String> _resolveAlbumSelection({
+    required List<AssetPathEntity> albumPaths,
+  }) {
+    final availableIds = albumPaths.map((e) => e.id).toSet();
+    final current = _albumIdsOrAllSelection;
+    if (current != null) {
+      if (current.contains(LocalSettings.galleryAlbumAll)) {
+        return {LocalSettings.galleryAlbumAll};
+      }
+
+      final filtered = current.where(availableIds.contains).toSet();
+      if (filtered.isNotEmpty) return filtered;
+    }
+
+    final defaultAlbumId = _findDefaultAlbumId(albumPaths);
+    if (defaultAlbumId != null) return {defaultAlbumId};
+
+    return {LocalSettings.galleryAlbumAll};
+  }
+
+  String? _findDefaultAlbumId(List<AssetPathEntity> paths) {
+    final targetNames = Platform.isAndroid
+        ? const ['Camera']
+        : Platform.isIOS
+        ? const ['Recents', 'Recent']
+        : const <String>[];
+
+    for (final target in targetNames) {
+      final normalizedTarget = _normalizeAlbumName(target);
+      for (final path in paths) {
+        if (_normalizeAlbumName(path.name) == normalizedTarget) return path.id;
+      }
+    }
+    return null;
+  }
+
+  String _normalizeAlbumName(String name) => name.trim().toLowerCase();
 
   Future<AssetPathEntity?> _fetchAllPath() async {
     final paths = await PhotoManager.getAssetPathList(
@@ -363,16 +481,35 @@ class MediaRepository {
     return paths.first;
   }
 
+  Future<List<AssetPathEntity>> _fetchAlbumPaths() async {
+    return PhotoManager.getAssetPathList(
+      hasAll: true,
+      type: RequestType.common,
+      filterOption: _allAssetsFilter,
+    );
+  }
+
   Future<void> _loadMorePage() async {
-    final allPath = _allPath;
-    if (allPath == null) return;
+    if (_isAllSelection) {
+      await _loadMoreForAll();
+    } else {
+      await _loadMoreForMultiple();
+    }
+  }
+
+  Future<void> _loadMoreForAll() async {
+    final activePath = _activePaths.isNotEmpty ? _activePaths.first : null;
+    if (activePath == null) return;
     if (_nextRangeStart >= _assetCount) return;
 
     final start = _nextRangeStart;
     final end = min(start + _pageSize, _assetCount);
 
     try {
-      final entities = await allPath.getAssetListRange(start: start, end: end);
+      final entities = await activePath.getAssetListRange(
+        start: start,
+        end: end,
+      );
       _nextRangeStart = end;
 
       final newItems = <MediaItem>[];
@@ -391,12 +528,92 @@ class MediaRepository {
     }
   }
 
+  Future<void> _loadMoreForMultiple() async {
+    try {
+      final newItems = <MediaItem>[];
+      while (newItems.length < _pageSize) {
+        final entity = await _takeNextEntityFromPaths();
+        if (entity == null) break;
+        _consumedFromPaths++;
+
+        if (_seenEntityIds.add(entity.id)) {
+          _entitiesById[entity.id] = entity;
+          newItems.add(_toMediaItem(entity));
+        }
+      }
+
+      if (newItems.isEmpty) return;
+      itemsNotifier.value = List.unmodifiable([
+        ...itemsNotifier.value,
+        ...newItems,
+      ]);
+    } catch (e) {
+      errorNotifier.value = '$e';
+    }
+  }
+
+  Future<AssetEntity?> _takeNextEntityFromPaths() async {
+    if (_consumedFromPaths >= _assetCount) return null;
+
+    final candidates = <String, AssetEntity>{};
+    for (final path in _activePaths) {
+      await _ensurePathBufferReady(path.id);
+      final buffer = _pathBuffers[path.id];
+      final index = _pathBufferIndex[path.id] ?? 0;
+      if (buffer != null && index < buffer.length) {
+        candidates[path.id] = buffer[index];
+      }
+    }
+
+    if (candidates.isEmpty) return null;
+
+    String bestPathId = candidates.keys.first;
+    for (final entry in candidates.entries) {
+      final current = candidates[bestPathId]!;
+      if (entry.value.createDateTime.isAfter(current.createDateTime)) {
+        bestPathId = entry.key;
+      }
+    }
+
+    final bufferIndex = (_pathBufferIndex[bestPathId] ?? 0) + 1;
+    _pathBufferIndex[bestPathId] = bufferIndex;
+
+    return candidates[bestPathId];
+  }
+
+  Future<void> _ensurePathBufferReady(String pathId) async {
+    final buffer = _pathBuffers[pathId];
+    final bufferIndex = _pathBufferIndex[pathId] ?? 0;
+    if (buffer != null && bufferIndex < buffer.length) return;
+
+    final nextOffset = _pathNextOffset[pathId] ?? 0;
+    final count = _pathAssetCounts[pathId] ?? 0;
+    if (nextOffset >= count) return;
+
+    final path = _albumPathsById[pathId];
+    if (path == null) return;
+
+    final end = min(nextOffset + _pageSize, count);
+    final fetched = await path.getAssetListRange(start: nextOffset, end: end);
+    _pathBuffers[pathId] = fetched;
+    _pathBufferIndex[pathId] = 0;
+    _pathNextOffset[pathId] = end;
+  }
+
   void _clearLibraryState() {
-    _allPath = null;
+    _activePaths = const [];
     _assetCount = 0;
     _nextRangeStart = 0;
+    _consumedFromPaths = 0;
     _entitiesById.clear();
+    _seenEntityIds.clear();
+    _pathBuffers.clear();
+    _pathBufferIndex.clear();
+    _pathNextOffset.clear();
+    _pathAssetCounts.clear();
     itemsNotifier.value = const [];
+    albumsNotifier.value = const [];
+    _albumPathsById.clear();
   }
 
   void dispose() {
@@ -417,6 +634,8 @@ class MediaRepository {
     isLoadingNotifier.dispose();
     isLoadingMoreNotifier.dispose();
     errorNotifier.dispose();
+    albumsNotifier.dispose();
+    albumSelectionNotifier.dispose();
   }
 
   static bool _hasAccess(PermissionState state) =>
@@ -432,6 +651,11 @@ class MediaRepository {
       height: entity.height,
       creationDate: entity.createDateTime,
       duration: entity.type == AssetType.video ? entity.videoDuration : null,
+      isLivePhoto: entity.isLivePhoto,
+      hasMotionVideo:
+          entity.isLivePhoto ||
+          ((entity.type == AssetType.image || entity.type == AssetType.other) &&
+              entity.duration > 0),
     );
   }
 }

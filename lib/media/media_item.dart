@@ -13,6 +13,8 @@ class MediaItem {
     required this.height,
     required this.creationDate,
     required this.duration,
+    required this.isLivePhoto,
+    required this.hasMotionVideo,
   });
 
   final String id;
@@ -21,6 +23,8 @@ class MediaItem {
   final int height;
   final DateTime creationDate;
   final Duration? duration;
+  final bool isLivePhoto;
+  final bool hasMotionVideo;
 
   ImageProvider thumbnailProvider(
     MediaRepository repository, {

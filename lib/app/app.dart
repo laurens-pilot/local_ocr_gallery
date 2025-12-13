@@ -36,7 +36,9 @@ class _LocalGalleryAppState extends State<LocalGalleryApp> {
     if (widget.autoInit) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
-        widget.repository.init();
+        widget.repository.init(
+          initialAlbumIdsOrAll: widget.settings.galleryAlbumIdsOrAll,
+        );
       });
     }
   }

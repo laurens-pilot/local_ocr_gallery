@@ -197,6 +197,10 @@ class _PhotoViewerState extends State<_PhotoViewer> {
   bool _startedLoading = false;
   Future<void>? _loadFuture;
   Size? _displaySize;
+  bool _motionAvailable = false;
+  bool _isMotionPlaying = false;
+  VideoPlayerController? _motionController;
+  Future<void>? _motionInitFuture;
   ImageStream? _displayImageStream;
   ImageStreamListener? _displayImageStreamListener;
 
@@ -295,6 +299,7 @@ class _PhotoViewerState extends State<_PhotoViewer> {
       _fullImage = FileImage(resolvedFile);
     });
     _updateDisplaySizeFromProvider(_fullImage!);
+    await _maybeInitMotion(entity, resolvedFile);
   }
 
   void _retry() {
@@ -305,6 +310,98 @@ class _PhotoViewerState extends State<_PhotoViewer> {
     });
     _updateDisplaySizeFromProvider(_heroThumb);
     _loadFullQuality();
+  }
+
+  Future<void> _maybeInitMotion(AssetEntity entity, File resolvedFile) async {
+    if (!widget.item.hasMotionVideo) return;
+    if (_motionController != null) return;
+    final existing = _motionInitFuture;
+    if (existing != null) {
+      await existing;
+      return;
+    }
+
+    final future = _initMotionController(entity, resolvedFile);
+    _motionInitFuture = future;
+    try {
+      await future;
+    } finally {
+      if (identical(_motionInitFuture, future)) {
+        _motionInitFuture = null;
+      }
+    }
+  }
+
+  Future<void> _initMotionController(
+    AssetEntity entity,
+    File resolvedFile,
+  ) async {
+    VideoPlayerController? controller;
+    String? url;
+    try {
+      url = await entity.getMediaUrl();
+    } catch (_) {
+      url = null;
+    }
+
+    if (url != null && _isLikelyVideoUrl(url)) {
+      final uri = Uri.parse(url);
+      if (uri.scheme == 'content') {
+        controller = VideoPlayerController.contentUri(uri);
+      } else if (uri.scheme == 'file' || uri.scheme.isEmpty) {
+        controller = VideoPlayerController.file(File.fromUri(uri));
+      } else {
+        controller = VideoPlayerController.networkUrl(uri);
+      }
+    } else if (_isLikelyVideoPath(resolvedFile.path)) {
+      controller = VideoPlayerController.file(resolvedFile);
+    }
+
+    if (controller == null) return;
+
+    try {
+      await controller.initialize();
+      await controller.setLooping(true);
+    } catch (_) {
+      controller.dispose();
+      if (!mounted) return;
+      return;
+    }
+
+    if (!mounted) {
+      controller.dispose();
+      return;
+    }
+
+    setState(() {
+      _motionController = controller;
+      _motionAvailable = true;
+      _isMotionPlaying = true;
+    });
+    controller.play();
+  }
+
+  bool _isLikelyVideoUrl(String url) {
+    final lower = url.toLowerCase();
+    return lower.endsWith('.mp4') ||
+        lower.endsWith('.mov') ||
+        lower.contains('content://');
+  }
+
+  bool _isLikelyVideoPath(String path) {
+    final lower = path.toLowerCase();
+    return lower.endsWith('.mp4') || lower.endsWith('.mov');
+  }
+
+  void _toggleMotionPlayback() {
+    final controller = _motionController;
+    if (controller == null) return;
+    if (_isMotionPlaying) {
+      controller.pause();
+    } else {
+      controller.play();
+    }
+    setState(() => _isMotionPlaying = controller.value.isPlaying);
   }
 
   void _updateDisplaySizeFromProvider(ImageProvider provider) {
@@ -336,6 +433,7 @@ class _PhotoViewerState extends State<_PhotoViewer> {
     if (_displayImageStream != null && existingListener != null) {
       _displayImageStream!.removeListener(existingListener);
     }
+    _motionController?.dispose();
     super.dispose();
   }
 
@@ -391,6 +489,33 @@ class _PhotoViewerState extends State<_PhotoViewer> {
                         errorBuilder: (context, _, __) {
                           return const SizedBox.shrink();
                         },
+                      ),
+                    if (_motionAvailable && _motionController != null)
+                      GestureDetector(
+                        behavior: HitTestBehavior.translucent,
+                        onTap: _toggleMotionPlayback,
+                        child: Stack(
+                          fit: StackFit.expand,
+                          children: [
+                            Center(
+                              child: AspectRatio(
+                                aspectRatio:
+                                    _motionController!.value.aspectRatio == 0
+                                    ? 1
+                                    : _motionController!.value.aspectRatio,
+                                child: VideoPlayer(_motionController!),
+                              ),
+                            ),
+                            if (!_isMotionPlaying)
+                              const Center(
+                                child: Icon(
+                                  Icons.play_circle_fill_rounded,
+                                  size: 72,
+                                  color: Colors.white70,
+                                ),
+                              ),
+                          ],
+                        ),
                       ),
                   ],
                 ),

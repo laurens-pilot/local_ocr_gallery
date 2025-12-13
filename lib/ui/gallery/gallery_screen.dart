@@ -41,8 +41,6 @@ class _GalleryScreenState extends State<GalleryScreen> {
   ScrollHoldController? _scrollHoldController;
   bool _showQuickGridControls = false;
   Timer? _quickGridControlsTimer;
-  int _titleTapCount = 0;
-  DateTime? _lastTitleTapAt;
 
   @override
   void initState() {
@@ -58,6 +56,10 @@ class _GalleryScreenState extends State<GalleryScreen> {
     if (savedSpacing != null) {
       _scaleController.setSpacing(savedSpacing);
     }
+
+    widget.repository.albumSelectionNotifier.addListener(
+      _onAlbumSelectionChanged,
+    );
   }
 
   @override
@@ -65,9 +67,36 @@ class _GalleryScreenState extends State<GalleryScreen> {
     _quickGridControlsTimer?.cancel();
     _scrollHoldController?.cancel();
     _scrollController.dispose();
+    widget.repository.albumSelectionNotifier.removeListener(
+      _onAlbumSelectionChanged,
+    );
     _scaleController.tileExtent.dispose();
     _scaleController.spacing.dispose();
     super.dispose();
+  }
+
+  void _onAlbumSelectionChanged() {
+    final selection = widget.repository.albumSelectionNotifier.value;
+    if (selection == null) {
+      unawaited(widget.settings.clearGalleryAlbumSelection());
+      return;
+    }
+
+    if (selection.contains(LocalSettings.galleryAlbumAll)) {
+      unawaited(widget.settings.setGalleryAlbumAll());
+    } else {
+      unawaited(widget.settings.setGalleryAlbumIds(selection));
+    }
+
+    if (_scrollController.hasClients) {
+      unawaited(
+        _scrollController.animateTo(
+          0,
+          duration: const Duration(milliseconds: 220),
+          curve: Curves.easeOutCubic,
+        ),
+      );
+    }
   }
 
   void _showQuickGridControlsPrompt() {
@@ -134,49 +163,10 @@ class _GalleryScreenState extends State<GalleryScreen> {
             return Scaffold(
               appBar: AppBar(
                 centerTitle: true,
-                title: ValueListenableBuilder<List<MediaItem>>(
-                  valueListenable: widget.repository.itemsNotifier,
-                  builder: (context, items, _) {
-                    final total = widget.repository.totalAssetCount;
-                    final subtitle = total > 0
-                        ? '${items.length} / $total'
-                        : '${items.length}';
-                    return GestureDetector(
-                      behavior: HitTestBehavior.opaque,
-                      onTap: () {
-                        final now = DateTime.now();
-                        final last = _lastTitleTapAt;
-                        _lastTitleTapAt = now;
-
-                        if (last == null ||
-                            now.difference(last) > const Duration(seconds: 2)) {
-                          _titleTapCount = 1;
-                        } else {
-                          _titleTapCount++;
-                        }
-
-                        if (_titleTapCount >= 7) {
-                          _titleTapCount = 0;
-                          widget.perfStats.toggleOverlay();
-                        }
-                      },
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        crossAxisAlignment: CrossAxisAlignment.center,
-                        children: [
-                          const Text('Local Gallery'),
-                          Text(
-                            subtitle,
-                            style: Theme.of(context).textTheme.labelSmall
-                                ?.copyWith(
-                                  color: Theme.of(context).colorScheme.onSurface
-                                      .withValues(alpha: 0.7),
-                                ),
-                          ),
-                        ],
-                      ),
-                    );
-                  },
+                title: _AlbumPickerAppBarTitle(
+                  repository: widget.repository,
+                  perfStats: widget.perfStats,
+                  onPickAlbum: () => _showAlbumPicker(context),
                 ),
               ),
               body: Stack(
@@ -188,6 +178,163 @@ class _GalleryScreenState extends State<GalleryScreen> {
               ),
             );
           },
+        );
+      },
+    );
+  }
+
+  Future<void> _showAlbumPicker(BuildContext context) async {
+    await showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      builder: (context) {
+        final theme = Theme.of(context);
+        final selectedColor = theme.colorScheme.primary;
+        final surface = theme.colorScheme.surfaceContainerHigh;
+
+        return SafeArea(
+          child: ValueListenableBuilder<Set<String>?>(
+            valueListenable: widget.repository.albumSelectionNotifier,
+            builder: (context, selection, _) {
+              final selectionSet = selection ?? {LocalSettings.galleryAlbumAll};
+              final isAllSelected = selectionSet.contains(
+                LocalSettings.galleryAlbumAll,
+              );
+              final albums = widget.repository.albumsNotifier.value;
+
+              void applySelection(Set<String> next) {
+                if (next.isEmpty ||
+                    next.contains(LocalSettings.galleryAlbumAll)) {
+                  unawaited(widget.repository.selectAlbumAll());
+                } else {
+                  unawaited(widget.repository.setAlbumSelection(next));
+                }
+              }
+
+              void toggleAlbum(String id) {
+                final next =
+                    selectionSet.contains(LocalSettings.galleryAlbumAll)
+                    ? <String>{}
+                    : selectionSet.toSet();
+                if (next.contains(id)) {
+                  next.remove(id);
+                } else {
+                  next.add(id);
+                }
+                applySelection(
+                  next.isEmpty ? {LocalSettings.galleryAlbumAll} : next,
+                );
+              }
+
+              return Padding(
+                padding: const EdgeInsets.fromLTRB(16, 4, 16, 18),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'Choose albums',
+                                style: theme.textTheme.titleLarge,
+                              ),
+                              const SizedBox(height: 4),
+                              Text(
+                                'Pick multiple albums or show everything.',
+                                style: theme.textTheme.bodySmall?.copyWith(
+                                  color: theme.colorScheme.onSurface.withValues(
+                                    alpha: 0.7,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        if (!isAllSelected)
+                          TextButton(
+                            onPressed: () =>
+                                applySelection({LocalSettings.galleryAlbumAll}),
+                            child: const Text('Clear'),
+                          ),
+                        IconButton(
+                          onPressed: () => Navigator.of(context).pop(),
+                          icon: const Icon(Icons.check_rounded),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+                    _AlbumPickerListTile(
+                      label: 'All photos',
+                      selected: isAllSelected,
+                      surface: surface,
+                      selectedColor: selectedColor,
+                      onTap: () =>
+                          applySelection({LocalSettings.galleryAlbumAll}),
+                    ),
+                    const SizedBox(height: 8),
+                    if (albums.isNotEmpty)
+                      Flexible(
+                        child: SingleChildScrollView(
+                          child: Builder(
+                            builder: (context) {
+                              final selectedAlbums = <GalleryAlbum>[];
+                              final unselectedAlbums = <GalleryAlbum>[];
+                              for (final album in albums) {
+                                if (selectionSet.contains(album.id)) {
+                                  selectedAlbums.add(album);
+                                } else {
+                                  unselectedAlbums.add(album);
+                                }
+                              }
+
+                              unselectedAlbums.sort(
+                                (a, b) => a.name.toLowerCase().compareTo(
+                                  b.name.toLowerCase(),
+                                ),
+                              );
+
+                              List<Widget> buildTiles(List<GalleryAlbum> list) {
+                                return [
+                                  for (final album in list)
+                                    Padding(
+                                      padding: const EdgeInsets.only(bottom: 8),
+                                      child: _AlbumPickerListTile(
+                                        label: album.name,
+                                        selected: selectionSet.contains(
+                                          album.id,
+                                        ),
+                                        surface: surface,
+                                        selectedColor: selectedColor,
+                                        onTap: () => toggleAlbum(album.id),
+                                      ),
+                                    ),
+                                ];
+                              }
+
+                              return Column(
+                                children: [
+                                  if (selectedAlbums.isNotEmpty) ...[
+                                    const SizedBox(height: 4),
+                                    ...buildTiles(selectedAlbums),
+                                    if (unselectedAlbums.isNotEmpty)
+                                      const SizedBox(height: 4),
+                                  ],
+                                  ...buildTiles(unselectedAlbums),
+                                ],
+                              );
+                            },
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              );
+            },
+          ),
         );
       },
     );
@@ -732,6 +879,164 @@ class _MediaTile extends StatelessWidget {
       return '$hours:${twoDigits(minutes)}:${twoDigits(seconds)}';
     }
     return '${duration.inMinutes}:${twoDigits(seconds)}';
+  }
+}
+
+class _AlbumPickerAppBarTitle extends StatelessWidget {
+  const _AlbumPickerAppBarTitle({
+    required this.repository,
+    required this.perfStats,
+    required this.onPickAlbum,
+  });
+
+  final MediaRepository repository;
+  final PerfStats perfStats;
+  final VoidCallback onPickAlbum;
+
+  @override
+  Widget build(BuildContext context) {
+    return ValueListenableBuilder<Set<String>?>(
+      valueListenable: repository.albumSelectionNotifier,
+      builder: (context, selection, _) {
+        return ValueListenableBuilder<List<GalleryAlbum>>(
+          valueListenable: repository.albumsNotifier,
+          builder: (context, albums, _) {
+            final title = _titleForSelection(selection, albums);
+            return _AppBarTitleButton(
+              title: title,
+              onTap: onPickAlbum,
+              onLongPress: perfStats.toggleOverlay,
+            );
+          },
+        );
+      },
+    );
+  }
+
+  String _titleForSelection(Set<String>? selection, List<GalleryAlbum> albums) {
+    if (selection == null ||
+        selection.contains(LocalSettings.galleryAlbumAll)) {
+      return 'All photos';
+    }
+
+    if (selection.length == 1) {
+      final only = selection.first;
+      for (final album in albums) {
+        if (album.id == only) return album.name;
+      }
+      return 'All photos';
+    }
+
+    return '${selection.length} albums';
+  }
+}
+
+class _AppBarTitleButton extends StatelessWidget {
+  const _AppBarTitleButton({
+    required this.title,
+    required this.onTap,
+    required this.onLongPress,
+  });
+
+  final String title;
+  final VoidCallback onTap;
+  final VoidCallback onLongPress;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
+    final iconColor = colorScheme.onSurface.withValues(alpha: 0.75);
+    final titleStyle = theme.textTheme.titleLarge?.copyWith(
+      fontWeight: FontWeight.w600,
+    );
+
+    return Material(
+      type: MaterialType.transparency,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(999),
+        onTap: onTap,
+        onLongPress: onLongPress,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: titleStyle,
+              ),
+              const SizedBox(width: 4),
+              Icon(Icons.expand_more_rounded, size: 20, color: iconColor),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _AlbumPickerListTile extends StatelessWidget {
+  const _AlbumPickerListTile({
+    required this.label,
+    required this.selected,
+    required this.surface,
+    required this.selectedColor,
+    required this.onTap,
+  });
+
+  final String label;
+  final bool selected;
+  final Color surface;
+  final Color selectedColor;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final foreground = theme.colorScheme.onSurface;
+
+    return Material(
+      color: surface,
+      borderRadius: BorderRadius.circular(14),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(14),
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+          child: Row(
+            children: [
+              Icon(
+                selected
+                    ? Icons.check_box_rounded
+                    : Icons.check_box_outline_blank_rounded,
+                color: selected
+                    ? selectedColor
+                    : foreground.withValues(alpha: 0.6),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Text(
+                  label,
+                  style: theme.textTheme.bodyLarge?.copyWith(
+                    fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+                  ),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+              const SizedBox(width: 8),
+              Icon(
+                Icons.chevron_right_rounded,
+                color: foreground.withValues(alpha: 0.35),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 }
 
