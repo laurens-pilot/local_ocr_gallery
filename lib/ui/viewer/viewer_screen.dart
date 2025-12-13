@@ -1,17 +1,26 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:photo_view/photo_view.dart';
+import 'package:photo_manager/photo_manager.dart';
 import 'package:video_player/video_player.dart';
 
 import '../../media/media_item.dart';
 import '../../media/media_repository.dart';
 
 class ViewerScreen extends StatelessWidget {
-  const ViewerScreen({super.key, required this.repository, required this.item});
+  const ViewerScreen({
+    super.key,
+    required this.repository,
+    required this.item,
+    required this.heroThumbSizePx,
+  });
 
   final MediaRepository repository;
   final MediaItem item;
+  final int heroThumbSizePx;
 
   @override
   Widget build(BuildContext context) {
@@ -22,86 +31,353 @@ class ViewerScreen extends StatelessWidget {
         foregroundColor: Colors.white,
       ),
       body: switch (item.type) {
-        MediaItemType.photo => _PhotoViewer(repository: repository, item: item),
-        MediaItemType.video => _VideoViewer(repository: repository, item: item),
+        MediaItemType.photo => _PhotoViewer(
+          repository: repository,
+          item: item,
+          heroThumbSizePx: heroThumbSizePx,
+        ),
+        MediaItemType.video => _VideoViewer(
+          repository: repository,
+          item: item,
+          heroThumbSizePx: heroThumbSizePx,
+        ),
       },
     );
   }
 }
 
-class _PhotoViewer extends StatelessWidget {
-  const _PhotoViewer({required this.repository, required this.item});
+class _PhotoViewer extends StatefulWidget {
+  const _PhotoViewer({
+    required this.repository,
+    required this.item,
+    required this.heroThumbSizePx,
+  });
 
   final MediaRepository repository;
   final MediaItem item;
+  final int heroThumbSizePx;
+
+  @override
+  State<_PhotoViewer> createState() => _PhotoViewerState();
+}
+
+class _PhotoViewerState extends State<_PhotoViewer> {
+  ImageProvider? _fullImage;
+  String? _unavailableMessage;
+  bool _showBusyIndicator = false;
+  bool _startedLoading = false;
+  Future<void>? _loadFuture;
+
+  late final ImageProvider _heroThumb = widget.item.thumbnailProvider(
+    widget.repository,
+    sizePx: widget.heroThumbSizePx,
+  );
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_startedLoading) return;
+    _startedLoading = true;
+    _loadFullQuality();
+  }
+
+  Future<void> _loadFullQuality() async {
+    final existing = _loadFuture;
+    if (existing != null) return existing;
+
+    final future = _loadFullQualityInner();
+    _loadFuture = future;
+    try {
+      await future;
+    } finally {
+      if (identical(_loadFuture, future)) {
+        _loadFuture = null;
+      }
+    }
+  }
+
+  Future<void> _loadFullQualityInner() async {
+    final busyIndicatorTimer = Timer(const Duration(milliseconds: 150), () {
+      if (!mounted) return;
+      setState(() => _showBusyIndicator = true);
+    });
+
+    AssetEntity? entity;
+    try {
+      entity = await widget.repository.getEntity(widget.item.id);
+    } catch (_) {
+      entity = null;
+    }
+    if (!mounted) return;
+
+    if (entity == null) {
+      busyIndicatorTimer.cancel();
+      setState(() {
+        _showBusyIndicator = false;
+        _unavailableMessage = 'This item could not be loaded.';
+      });
+      return;
+    }
+
+    bool locallyAvailable = true;
+    try {
+      locallyAvailable = await entity.isLocallyAvailable().timeout(
+        const Duration(seconds: 3),
+      );
+    } catch (_) {
+      locallyAvailable = true;
+    }
+
+    File? file;
+    try {
+      file = await entity.file.timeout(const Duration(seconds: 20));
+    } catch (_) {
+      file = null;
+    }
+
+    if (file == null) {
+      try {
+        file = await entity.originFile.timeout(const Duration(seconds: 20));
+      } catch (_) {
+        file = null;
+      }
+    }
+    if (!mounted) return;
+
+    busyIndicatorTimer.cancel();
+
+    if (file == null) {
+      setState(() {
+        _showBusyIndicator = false;
+        _unavailableMessage = locallyAvailable
+            ? 'This item is not available.'
+            : 'This item is in iCloud and isn’t available offline.';
+      });
+      return;
+    }
+
+    final resolvedFile = file;
+    setState(() {
+      _showBusyIndicator = false;
+      _fullImage = FileImage(resolvedFile);
+    });
+  }
+
+  void _retry() {
+    setState(() {
+      _unavailableMessage = null;
+      _fullImage = null;
+      _showBusyIndicator = false;
+    });
+    _loadFullQuality();
+  }
 
   @override
   Widget build(BuildContext context) {
-    return FutureBuilder<File?>(
-      future: repository.getFileForId(item.id),
-      builder: (context, snapshot) {
-        if (snapshot.connectionState != ConnectionState.done) {
-          return const Center(child: CircularProgressIndicator());
-        }
-        final file = snapshot.data;
-        if (file == null) {
-          return _NotAvailable(message: 'This item is not available offline.');
-        }
-        return PhotoView(
-          heroAttributes: PhotoViewHeroAttributes(tag: item.id),
-          imageProvider: FileImage(file),
-          minScale: PhotoViewComputedScale.contained,
-          maxScale: PhotoViewComputedScale.covered * 3,
-          backgroundDecoration: const BoxDecoration(color: Colors.black),
-        );
-      },
+    final fullImage = _fullImage;
+    final unavailableMessage = _unavailableMessage;
+    final childSize = _effectiveChildSize(context);
+
+    return Hero(
+      tag: widget.item.id,
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          ColoredBox(
+            color: Colors.black,
+            child: PhotoView.customChild(
+              backgroundDecoration: const BoxDecoration(color: Colors.black),
+              minScale: PhotoViewComputedScale.contained,
+              maxScale: PhotoViewComputedScale.covered * 3,
+              initialScale: PhotoViewComputedScale.contained,
+              childSize: childSize,
+              child: SizedBox(
+                width: childSize.width,
+                height: childSize.height,
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    Image(
+                      image: _heroThumb,
+                      fit: BoxFit.contain,
+                      filterQuality: FilterQuality.low,
+                      gaplessPlayback: true,
+                      errorBuilder: (context, _, __) => const SizedBox.shrink(),
+                    ),
+                    if (fullImage != null)
+                      Image(
+                        image: fullImage,
+                        fit: BoxFit.contain,
+                        filterQuality: FilterQuality.high,
+                        gaplessPlayback: true,
+                        frameBuilder: (context, child, frame, wasSyncLoaded) {
+                          final opacity = wasSyncLoaded || frame != null
+                              ? 1.0
+                              : 0.0;
+                          return AnimatedOpacity(
+                            opacity: opacity,
+                            duration: const Duration(milliseconds: 220),
+                            curve: Curves.easeOutCubic,
+                            child: child,
+                          );
+                        },
+                        errorBuilder: (context, _, __) {
+                          return const SizedBox.shrink();
+                        },
+                      ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          if (_showBusyIndicator &&
+              fullImage == null &&
+              unavailableMessage == null)
+            const Center(
+              child: SizedBox.square(
+                dimension: 28,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              ),
+            ),
+          if (unavailableMessage != null)
+            _NotAvailableOverlay(message: unavailableMessage, onRetry: _retry),
+        ],
+      ),
     );
+  }
+
+  Size _effectiveChildSize(BuildContext context) {
+    final width = widget.item.width.toDouble();
+    final height = widget.item.height.toDouble();
+    if (width > 0 && height > 0) return Size(width, height);
+
+    final viewport = MediaQuery.sizeOf(context);
+    if (viewport.width > 0 && viewport.height > 0) return viewport;
+
+    return const Size(1000, 1000);
   }
 }
 
 class _VideoViewer extends StatefulWidget {
-  const _VideoViewer({required this.repository, required this.item});
+  const _VideoViewer({
+    required this.repository,
+    required this.item,
+    required this.heroThumbSizePx,
+  });
 
   final MediaRepository repository;
   final MediaItem item;
+  final int heroThumbSizePx;
 
   @override
   State<_VideoViewer> createState() => _VideoViewerState();
 }
 
-class _VideoViewerState extends State<_VideoViewer> {
+class _VideoViewerState extends State<_VideoViewer>
+    with WidgetsBindingObserver, SingleTickerProviderStateMixin {
   VideoPlayerController? _controller;
   Future<void>? _initFuture;
   String? _unavailableMessage;
+  bool _wasPlayingBeforePause = false;
+  bool _isInitialized = false;
+  late final AnimationController _fadeController = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 220),
+  );
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _init();
   }
 
   Future<void> _init() async {
-    final file = await widget.repository.getFileForId(widget.item.id);
+    VideoPlayerController? controller;
+    try {
+      final entity = await widget.repository.getEntity(widget.item.id);
+      if (entity != null) {
+        final url = await entity.getMediaUrl();
+        if (url != null) {
+          final uri = Uri.parse(url);
+          if (uri.scheme == 'content') {
+            controller = VideoPlayerController.contentUri(uri);
+          } else if (uri.scheme == 'file') {
+            controller = VideoPlayerController.file(File.fromUri(uri));
+          } else {
+            controller = VideoPlayerController.networkUrl(uri);
+          }
+        }
+      }
+    } catch (_) {
+      controller = null;
+    }
+
+    controller ??= await _fallbackFileController();
+
     if (!mounted) return;
-    if (file == null) {
+    if (controller == null) {
       setState(() {
         _unavailableMessage = 'This item is not available offline.';
       });
       return;
     }
 
-    final controller = VideoPlayerController.file(file);
+    final initializedController = controller;
     setState(() {
-      _controller = controller;
-      _initFuture = controller.initialize();
+      _controller = initializedController;
+      _initFuture = initializedController.initialize();
     });
-    await _initFuture;
+
+    try {
+      await _initFuture;
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _unavailableMessage = 'Unable to play this video.';
+      });
+      return;
+    }
+
     if (!mounted) return;
+    setState(() => _isInitialized = true);
+    _fadeController.forward(from: 0);
     controller.play();
+  }
+
+  Future<VideoPlayerController?> _fallbackFileController() async {
+    try {
+      final file = await widget.repository.getFileForId(widget.item.id);
+      if (file == null) return null;
+      return VideoPlayerController.file(file);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    final controller = _controller;
+    if (controller == null) return;
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.inactive ||
+        state == AppLifecycleState.hidden) {
+      _wasPlayingBeforePause = controller.value.isPlaying;
+      controller.pause();
+    } else if (state == AppLifecycleState.resumed) {
+      if (_wasPlayingBeforePause) {
+        SchedulerBinding.instance.addPostFrameCallback((_) {
+          if (!mounted) return;
+          _controller?.play();
+        });
+      }
+    }
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _fadeController.dispose();
     _controller?.dispose();
     super.dispose();
   }
@@ -117,17 +393,42 @@ class _VideoViewerState extends State<_VideoViewer> {
     final initFuture = _initFuture;
 
     if (controller == null || initFuture == null) {
-      return const Center(child: CircularProgressIndicator());
+      return _HeroThumbScaffold(
+        tag: widget.item.id,
+        thumb: widget.item.thumbnailProvider(
+          widget.repository,
+          sizePx: widget.heroThumbSizePx,
+        ),
+        showBusyIndicator: true,
+        child: const SizedBox.shrink(),
+      );
     }
 
-    return FutureBuilder<void>(
-      future: initFuture,
-      builder: (context, snapshot) {
-        if (snapshot.connectionState != ConnectionState.done) {
-          return const Center(child: CircularProgressIndicator());
-        }
+    if (!_isInitialized) {
+      return _HeroThumbScaffold(
+        tag: widget.item.id,
+        thumb: widget.item.thumbnailProvider(
+          widget.repository,
+          sizePx: widget.heroThumbSizePx,
+        ),
+        showBusyIndicator: true,
+        child: const SizedBox.shrink(),
+      );
+    }
 
-        return GestureDetector(
+    return _HeroThumbScaffold(
+      tag: widget.item.id,
+      thumb: widget.item.thumbnailProvider(
+        widget.repository,
+        sizePx: widget.heroThumbSizePx,
+      ),
+      showBusyIndicator: false,
+      child: FadeTransition(
+        opacity: CurvedAnimation(
+          parent: _fadeController,
+          curve: Curves.easeOutCubic,
+        ),
+        child: GestureDetector(
           onTap: () {
             setState(() {
               controller.value.isPlaying
@@ -171,8 +472,8 @@ class _VideoViewerState extends State<_VideoViewer> {
                 ),
             ],
           ),
-        );
-      },
+        ),
+      ),
     );
   }
 }
@@ -193,6 +494,106 @@ class _NotAvailable extends StatelessWidget {
           style: Theme.of(
             context,
           ).textTheme.bodyLarge?.copyWith(color: Colors.white70),
+        ),
+      ),
+    );
+  }
+}
+
+class _HeroThumbScaffold extends StatelessWidget {
+  const _HeroThumbScaffold({
+    required this.tag,
+    required this.thumb,
+    required this.child,
+    required this.showBusyIndicator,
+  });
+
+  final String tag;
+  final ImageProvider thumb;
+  final Widget child;
+  final bool showBusyIndicator;
+
+  @override
+  Widget build(BuildContext context) {
+    return Hero(
+      tag: tag,
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          ColoredBox(
+            color: Colors.black,
+            child: SizedBox.expand(
+              child: Image(
+                image: thumb,
+                fit: BoxFit.contain,
+                filterQuality: FilterQuality.low,
+                gaplessPlayback: true,
+                errorBuilder: (context, _, __) => const SizedBox.shrink(),
+              ),
+            ),
+          ),
+          child,
+          if (showBusyIndicator)
+            const Center(
+              child: SizedBox.square(
+                dimension: 28,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _NotAvailableOverlay extends StatelessWidget {
+  const _NotAvailableOverlay({required this.message, required this.onRetry});
+
+  final String message;
+  final VoidCallback onRetry;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final icon = message.contains('iCloud')
+        ? Icons.cloud_off_rounded
+        : Icons.broken_image_outlined;
+    return Align(
+      alignment: Alignment.center,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 420),
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              color: Colors.black.withValues(alpha: 0.55),
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(color: Colors.white12),
+            ),
+            child: Padding(
+              padding: const EdgeInsets.all(20),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(icon, size: 36, color: Colors.white70),
+                  const SizedBox(height: 10),
+                  Text(
+                    message,
+                    textAlign: TextAlign.center,
+                    style: theme.textTheme.bodyLarge?.copyWith(
+                      color: Colors.white70,
+                      height: 1.25,
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  FilledButton(
+                    onPressed: onRetry,
+                    child: const Text('Try again'),
+                  ),
+                ],
+              ),
+            ),
+          ),
         ),
       ),
     );

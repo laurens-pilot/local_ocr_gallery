@@ -416,8 +416,11 @@ class _GridRow extends StatelessWidget {
               onTap: () {
                 Navigator.of(context).push(
                   MaterialPageRoute<void>(
-                    builder: (_) =>
-                        ViewerScreen(repository: repository, item: items[i]),
+                    builder: (_) => ViewerScreen(
+                      repository: repository,
+                      item: items[i],
+                      heroThumbSizePx: thumbSizePx,
+                    ),
                   ),
                 );
               },
