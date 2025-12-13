@@ -29,6 +29,8 @@ class _GalleryScreenState extends State<GalleryScreen> {
   final _scrollController = ScrollController();
 
   double? _scaleStartExtent;
+  int? _thumbSizePxLockedWhileScaling;
+  int? _lastThumbSizePx;
   bool _isScaling = false;
 
   @override
@@ -150,20 +152,41 @@ class _GalleryScreenState extends State<GalleryScreen> {
                           ((contentWidth + spacing) / (tileExtent + spacing))
                               .floor(),
                         );
+                        final clampedCrossAxisCount = math.min(
+                          8,
+                          crossAxisCount,
+                        );
 
                         final fittedTileExtent =
-                            (contentWidth - spacing * (crossAxisCount - 1)) /
-                            crossAxisCount;
+                            (contentWidth -
+                                spacing * (clampedCrossAxisCount - 1)) /
+                            clampedCrossAxisCount;
 
                         final rowExtent = fittedTileExtent + spacing;
-                        final rowCount = (items.length / crossAxisCount).ceil();
+                        final rowCount = (items.length / clampedCrossAxisCount)
+                            .ceil();
 
                         final devicePixelRatio = MediaQuery.devicePixelRatioOf(
                           context,
                         );
-                        final thumbSizePx = (tileExtent * devicePixelRatio)
-                            .round()
+                        const thumbSizeStepPx = 32;
+                        final rawThumbSizePx =
+                            (fittedTileExtent * devicePixelRatio).round();
+                        final clampedThumbSizePx = rawThumbSizePx.clamp(
+                          64,
+                          512,
+                        );
+                        final computedThumbSizePx =
+                            ((clampedThumbSizePx + thumbSizeStepPx ~/ 2) ~/
+                                thumbSizeStepPx) *
+                            thumbSizeStepPx;
+                        final computedThumbSizePxClamped = computedThumbSizePx
                             .clamp(64, 512);
+                        final thumbSizePx = _isScaling
+                            ? (_thumbSizePxLockedWhileScaling ??
+                                  computedThumbSizePxClamped)
+                            : computedThumbSizePxClamped;
+                        if (!_isScaling) _lastThumbSizePx = thumbSizePx;
 
                         return NotificationListener<ScrollNotification>(
                           onNotification: (notification) {
@@ -175,21 +198,26 @@ class _GalleryScreenState extends State<GalleryScreen> {
                           },
                           child: GestureDetector(
                             onScaleStart: (details) {
-                              if (details.pointerCount < 2) return;
                               _scaleStartExtent =
                                   _scaleController.tileExtent.value;
-                              setState(() => _isScaling = true);
+                              _thumbSizePxLockedWhileScaling ??=
+                                  _lastThumbSizePx;
                             },
                             onScaleEnd: (_) {
                               _scaleStartExtent = null;
+                              _thumbSizePxLockedWhileScaling = null;
                               setState(() => _isScaling = false);
                             },
                             onScaleUpdate: (details) {
-                              if (details.pointerCount < 2) return;
                               final start = _scaleStartExtent;
                               if (start == null) return;
+                              if (details.pointerCount < 2) return;
+                              if (!_isScaling) {
+                                setState(() => _isScaling = true);
+                              }
                               _scaleController.setTileExtent(
-                                start * details.scale,
+                                start *
+                                    math.pow(details.scale, 1.35).toDouble(),
                               );
                             },
                             child: CustomScrollView(
@@ -205,9 +233,9 @@ class _GalleryScreenState extends State<GalleryScreen> {
                                     delegate: SliverChildBuilderDelegate(
                                       (context, rowIndex) {
                                         final startIndex =
-                                            rowIndex * crossAxisCount;
+                                            rowIndex * clampedCrossAxisCount;
                                         final endIndex = math.min(
-                                          startIndex + crossAxisCount,
+                                          startIndex + clampedCrossAxisCount,
                                           items.length,
                                         );
                                         final rowItems = items.sublist(
@@ -450,19 +478,19 @@ class _MediaTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final borderRadius = BorderRadius.circular(6);
-    final inset = (tileExtent * 0.033).clamp(3.0, 8.0);
+    final overlayScale = (tileExtent / 120).clamp(0.5, 1.15);
+    final inset = (8.0 * overlayScale).clamp(2.0, 8.0);
     final padding = EdgeInsets.symmetric(
-      horizontal: (tileExtent * 0.05).clamp(4.0, 10.0),
-      vertical: (tileExtent * 0.025).clamp(2.0, 6.0),
+      horizontal: (10.0 * overlayScale).clamp(2.0, 10.0),
+      vertical: (6.0 * overlayScale).clamp(1.0, 6.0),
     );
     final badgeRadius = BorderRadius.circular(
-      (tileExtent * 0.1).clamp(6.0, 12.0),
+      (12.0 * overlayScale).clamp(4.0, 12.0),
     );
     final labelStyle = Theme.of(context).textTheme.labelSmall;
     final durationStyle = labelStyle?.copyWith(
       color: Colors.white,
-      fontSize:
-          (labelStyle.fontSize ?? 12) * (tileExtent / 120).clamp(0.9, 1.15),
+      fontSize: (labelStyle.fontSize ?? 12) * overlayScale,
     );
     final image = Image(
       image: item.thumbnailProvider(repository, sizePx: thumbSizePx),
@@ -488,16 +516,28 @@ class _MediaTile extends StatelessWidget {
                 Positioned(
                   right: inset,
                   bottom: inset,
-                  child: DecoratedBox(
-                    decoration: BoxDecoration(
-                      color: Colors.black.withValues(alpha: 0.3),
-                      borderRadius: badgeRadius,
+                  child: ConstrainedBox(
+                    constraints: BoxConstraints(
+                      maxWidth: math.max(0, tileExtent - inset * 2),
                     ),
-                    child: Padding(
-                      padding: padding,
-                      child: Text(
-                        _formatDuration(item.duration!),
-                        style: durationStyle,
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        color: Colors.black.withValues(alpha: 0.3),
+                        borderRadius: badgeRadius,
+                      ),
+                      child: Padding(
+                        padding: padding,
+                        child: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          alignment: Alignment.centerRight,
+                          child: Text(
+                            _formatDuration(item.duration!),
+                            maxLines: 1,
+                            softWrap: false,
+                            overflow: TextOverflow.visible,
+                            style: durationStyle,
+                          ),
+                        ),
                       ),
                     ),
                   ),

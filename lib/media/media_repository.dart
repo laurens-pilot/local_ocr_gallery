@@ -17,6 +17,7 @@ class MediaRepository {
   static const _pageSize = 300;
   static const _thumbnailQuality = 85;
   static const _thumbnailMemoryBytes = 64 << 20;
+  static const _thumbnailSizeStepPx = 32;
   static const _changeDebounceDuration = Duration(milliseconds: 500);
   static const _initialRefreshPages = 2;
   static const _permissionRequestOption = PermissionRequestOption(
@@ -121,7 +122,8 @@ class MediaRepository {
   }
 
   Future<Uint8List> getThumbnailBytes(String id, {required int sizePx}) async {
-    final key = '$id@$sizePx';
+    final normalizedSizePx = _normalizeThumbSizePx(sizePx);
+    final key = '$id@$normalizedSizePx';
     perfStats.thumbRequestStarted();
 
     try {
@@ -134,7 +136,11 @@ class MediaRepository {
         return await existing;
       }
 
-      final future = _loadThumbnailBytes(id: id, sizePx: sizePx, key: key);
+      final future = _loadThumbnailBytes(
+        id: id,
+        sizePx: normalizedSizePx,
+        key: key,
+      );
       _thumbInFlightByKey[key] = future;
       try {
         return await future;
@@ -146,6 +152,14 @@ class MediaRepository {
     } finally {
       perfStats.thumbRequestCompleted();
     }
+  }
+
+  int _normalizeThumbSizePx(int sizePx) {
+    final clamped = sizePx.clamp(64, 512);
+    final rounded =
+        ((clamped + _thumbnailSizeStepPx ~/ 2) ~/ _thumbnailSizeStepPx) *
+        _thumbnailSizeStepPx;
+    return rounded.clamp(64, 512);
   }
 
   Future<Uint8List> _loadThumbnailBytes({

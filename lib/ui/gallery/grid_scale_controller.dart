@@ -7,7 +7,7 @@ class GridScaleController {
   }) : tileExtent = ValueNotifier<double>(initialTileExtent),
        spacing = ValueNotifier<double>(initialSpacing);
 
-  static const minTileExtent = 72.0;
+  static const minTileExtent = 40.0;
   static const maxTileExtent = 220.0;
 
   final ValueNotifier<double> tileExtent;
