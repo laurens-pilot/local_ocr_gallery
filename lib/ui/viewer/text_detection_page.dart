@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:mobile_ocr/mobile_ocr.dart';
 
@@ -14,6 +16,15 @@ class TextDetectionPage extends StatelessWidget {
         child: Stack(
           fit: StackFit.expand,
           children: [
+            IgnorePointer(
+              child: Center(
+                child: Image.file(
+                  File(imagePath),
+                  fit: BoxFit.contain,
+                  gaplessPlayback: true,
+                ),
+              ),
+            ),
             TextDetectorWidget(
               key: ValueKey(imagePath),
               imagePath: imagePath,
