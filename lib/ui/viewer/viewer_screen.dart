@@ -3,6 +3,8 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
+import 'package:motion_photos/motion_photos.dart';
+import 'package:path_provider/path_provider.dart';
 import 'package:photo_view/photo_view.dart';
 import 'package:photo_manager/photo_manager.dart';
 import 'package:video_player/video_player.dart';
@@ -313,7 +315,6 @@ class _PhotoViewerState extends State<_PhotoViewer> {
   }
 
   Future<void> _maybeInitMotion(AssetEntity entity, File resolvedFile) async {
-    if (!widget.item.hasMotionVideo) return;
     if (_motionController != null) return;
     final existing = _motionInitFuture;
     if (existing != null) {
@@ -344,7 +345,7 @@ class _PhotoViewerState extends State<_PhotoViewer> {
       url = null;
     }
 
-    if (url != null && _isLikelyVideoUrl(url)) {
+    if (url != null) {
       final uri = Uri.parse(url);
       if (uri.scheme == 'content') {
         controller = VideoPlayerController.contentUri(uri);
@@ -355,6 +356,8 @@ class _PhotoViewerState extends State<_PhotoViewer> {
       }
     } else if (_isLikelyVideoPath(resolvedFile.path)) {
       controller = VideoPlayerController.file(resolvedFile);
+    } else {
+      controller = await _extractMotionPhotoController(resolvedFile);
     }
 
     if (controller == null) return;
@@ -381,16 +384,28 @@ class _PhotoViewerState extends State<_PhotoViewer> {
     controller.play();
   }
 
-  bool _isLikelyVideoUrl(String url) {
-    final lower = url.toLowerCase();
-    return lower.endsWith('.mp4') ||
-        lower.endsWith('.mov') ||
-        lower.contains('content://');
-  }
-
   bool _isLikelyVideoPath(String path) {
     final lower = path.toLowerCase();
     return lower.endsWith('.mp4') || lower.endsWith('.mov');
+  }
+
+  Future<VideoPlayerController?> _extractMotionPhotoController(
+    File resolvedFile,
+  ) async {
+    try {
+      final motionPhoto = MotionPhotos(resolvedFile.path);
+      final index = await motionPhoto.getMotionVideoIndex();
+      if (index == null) return null;
+      final tempDir = await getTemporaryDirectory();
+      final motionFile = await motionPhoto.getMotionVideoFile(
+        tempDir,
+        index: index,
+      );
+      if (!motionFile.existsSync()) return null;
+      return VideoPlayerController.file(motionFile);
+    } catch (_) {
+      return null;
+    }
   }
 
   void _toggleMotionPlayback() {
@@ -402,6 +417,14 @@ class _PhotoViewerState extends State<_PhotoViewer> {
       controller.play();
     }
     setState(() => _isMotionPlaying = controller.value.isPlaying);
+  }
+
+  void _handleTapUp(
+    BuildContext context,
+    TapUpDetails details,
+    PhotoViewControllerValue value,
+  ) {
+    _toggleMotionPlayback();
   }
 
   void _updateDisplaySizeFromProvider(ImageProvider provider) {
@@ -456,6 +479,7 @@ class _PhotoViewerState extends State<_PhotoViewer> {
               maxScale: PhotoViewComputedScale.covered * 3,
               initialScale: PhotoViewComputedScale.contained,
               childSize: childSize,
+              onTapUp: _motionAvailable ? _handleTapUp : null,
               child: SizedBox(
                 width: childSize.width,
                 height: childSize.height,
@@ -491,9 +515,7 @@ class _PhotoViewerState extends State<_PhotoViewer> {
                         },
                       ),
                     if (_motionAvailable && _motionController != null)
-                      GestureDetector(
-                        behavior: HitTestBehavior.translucent,
-                        onTap: _toggleMotionPlayback,
+                      IgnorePointer(
                         child: Stack(
                           fit: StackFit.expand,
                           children: [
@@ -506,14 +528,6 @@ class _PhotoViewerState extends State<_PhotoViewer> {
                                 child: VideoPlayer(_motionController!),
                               ),
                             ),
-                            if (!_isMotionPlaying)
-                              const Center(
-                                child: Icon(
-                                  Icons.play_circle_fill_rounded,
-                                  size: 72,
-                                  color: Colors.white70,
-                                ),
-                              ),
                           ],
                         ),
                       ),
