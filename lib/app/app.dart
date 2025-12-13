@@ -4,6 +4,7 @@ import '../media/media_repository.dart';
 import '../perf/perf_overlay.dart';
 import '../perf/perf_stats.dart';
 import '../ui/gallery/gallery_screen.dart';
+import '../local_settings.dart';
 import 'theme.dart';
 
 class LocalGalleryApp extends StatefulWidget {
@@ -11,11 +12,13 @@ class LocalGalleryApp extends StatefulWidget {
     super.key,
     required this.repository,
     required this.perfStats,
+    required this.settings,
     this.autoInit = true,
   });
 
   final MediaRepository repository;
   final PerfStats perfStats;
+  final LocalSettings settings;
   final bool autoInit;
 
   @override
@@ -53,6 +56,7 @@ class _LocalGalleryAppState extends State<LocalGalleryApp> {
       home: GalleryScreen(
         repository: widget.repository,
         perfStats: widget.perfStats,
+        settings: widget.settings,
       ),
       builder: (context, child) {
         return Stack(

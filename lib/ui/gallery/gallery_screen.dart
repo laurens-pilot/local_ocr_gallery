@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -8,6 +9,7 @@ import '../../media/media_repository.dart';
 import '../../perf/perf_stats.dart';
 import '../permissions/permissions_screen.dart';
 import '../viewer/viewer_screen.dart';
+import '../../local_settings.dart';
 import 'grid_scale_controller.dart';
 
 class GalleryScreen extends StatefulWidget {
@@ -15,10 +17,12 @@ class GalleryScreen extends StatefulWidget {
     super.key,
     required this.repository,
     required this.perfStats,
+    required this.settings,
   });
 
   final MediaRepository repository;
   final PerfStats perfStats;
+  final LocalSettings settings;
 
   @override
   State<GalleryScreen> createState() => _GalleryScreenState();
@@ -37,6 +41,16 @@ class _GalleryScreenState extends State<GalleryScreen> {
   void initState() {
     super.initState();
     _scaleController = GridScaleController();
+
+    final savedTileExtent = widget.settings.galleryTileExtent;
+    if (savedTileExtent != null) {
+      _scaleController.setTileExtent(savedTileExtent);
+    }
+
+    final savedSpacing = widget.settings.gallerySpacing;
+    if (savedSpacing != null) {
+      _scaleController.setSpacing(savedSpacing);
+    }
   }
 
   @override
@@ -206,6 +220,11 @@ class _GalleryScreenState extends State<GalleryScreen> {
                             onScaleEnd: (_) {
                               _scaleStartExtent = null;
                               _thumbSizePxLockedWhileScaling = null;
+                              unawaited(
+                                widget.settings.setGalleryTileExtent(
+                                  _scaleController.tileExtent.value,
+                                ),
+                              );
                               setState(() => _isScaling = false);
                             },
                             onScaleUpdate: (details) {
@@ -382,6 +401,11 @@ class _GalleryScreenState extends State<GalleryScreen> {
                           min: GridScaleController.minTileExtent,
                           max: GridScaleController.maxTileExtent,
                           onChanged: _scaleController.setTileExtent,
+                          onChangeEnd: (value) {
+                            unawaited(
+                              widget.settings.setGalleryTileExtent(value),
+                            );
+                          },
                         ),
                       ],
                     );
@@ -399,6 +423,9 @@ class _GalleryScreenState extends State<GalleryScreen> {
                           min: 0,
                           max: 12,
                           onChanged: _scaleController.setSpacing,
+                          onChangeEnd: (value) {
+                            unawaited(widget.settings.setGallerySpacing(value));
+                          },
                         ),
                       ],
                     );
