@@ -31,9 +31,9 @@ class ViewerScreen extends StatelessWidget {
         foregroundColor: Colors.white,
       ),
       body: switch (item.type) {
-        MediaItemType.photo => _PhotoViewer(
+        MediaItemType.photo => _PhotoPager(
           repository: repository,
-          item: item,
+          initialItem: item,
           heroThumbSizePx: heroThumbSizePx,
         ),
         MediaItemType.video => _VideoViewer(
@@ -41,6 +41,135 @@ class ViewerScreen extends StatelessWidget {
           item: item,
           heroThumbSizePx: heroThumbSizePx,
         ),
+      },
+    );
+  }
+}
+
+class _PhotoPager extends StatefulWidget {
+  const _PhotoPager({
+    required this.repository,
+    required this.initialItem,
+    required this.heroThumbSizePx,
+  });
+
+  final MediaRepository repository;
+  final MediaItem initialItem;
+  final int heroThumbSizePx;
+
+  @override
+  State<_PhotoPager> createState() => _PhotoPagerState();
+}
+
+class _PhotoPagerState extends State<_PhotoPager> {
+  late final PageController _pageController;
+  int _currentIndex = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    final initialIndex = _initialIndexIn(
+      widget.repository.itemsNotifier.value,
+      widget.initialItem,
+    );
+    _currentIndex = initialIndex;
+    _pageController = PageController(initialPage: initialIndex);
+
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final photos = widget.repository.itemsNotifier.value
+          .where((item) => item.type == MediaItemType.photo)
+          .toList(growable: false);
+      _prefetchThumbnailsAround(photos, _currentIndex);
+      _maybeLoadMore(_currentIndex, photos.length);
+    });
+  }
+
+  @override
+  void dispose() {
+    _pageController.dispose();
+    super.dispose();
+  }
+
+  int _initialIndexIn(List<MediaItem> items, MediaItem initialItem) {
+    final photos = items.where((item) => item.type == MediaItemType.photo);
+    var index = 0;
+    for (final photo in photos) {
+      if (photo.id == initialItem.id) return index;
+      index++;
+    }
+    return 0;
+  }
+
+  void _maybeLoadMore(int index, int itemCount) {
+    if (index >= itemCount - 12) {
+      unawaited(widget.repository.loadMore());
+    }
+  }
+
+  void _prefetchThumbnailsAround(List<MediaItem> photos, int index) {
+    if (!mounted) return;
+
+    for (final neighborIndex in [index - 1, index + 1]) {
+      if (neighborIndex < 0 || neighborIndex >= photos.length) continue;
+      precacheImage(
+        photos[neighborIndex].thumbnailProvider(
+          widget.repository,
+          sizePx: widget.heroThumbSizePx,
+        ),
+        context,
+      );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ValueListenableBuilder<List<MediaItem>>(
+      valueListenable: widget.repository.itemsNotifier,
+      builder: (context, items, _) {
+        final photos = items
+            .where((item) => item.type == MediaItemType.photo)
+            .toList(growable: false);
+        if (photos.isEmpty) {
+          return _PhotoViewer(
+            repository: widget.repository,
+            item: widget.initialItem,
+            heroThumbSizePx: widget.heroThumbSizePx,
+          );
+        }
+
+        if (_currentIndex >= photos.length) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (!mounted) return;
+            final safeIndex = photos.isEmpty ? 0 : photos.length - 1;
+            if (!_pageController.hasClients) return;
+            if (_currentIndex == safeIndex) return;
+            setState(() => _currentIndex = safeIndex);
+            _pageController.jumpToPage(safeIndex);
+          });
+        }
+
+        _maybeLoadMore(_currentIndex, photos.length);
+
+        return PhotoViewGestureDetectorScope(
+          axis: Axis.horizontal,
+          child: PageView.builder(
+            controller: _pageController,
+            onPageChanged: (index) {
+              setState(() => _currentIndex = index);
+              _maybeLoadMore(index, photos.length);
+              _prefetchThumbnailsAround(photos, index);
+            },
+            itemCount: photos.length,
+            itemBuilder: (context, index) {
+              return _PhotoViewer(
+                repository: widget.repository,
+                item: photos[index],
+                heroThumbSizePx: widget.heroThumbSizePx,
+              );
+            },
+          ),
+        );
       },
     );
   }
