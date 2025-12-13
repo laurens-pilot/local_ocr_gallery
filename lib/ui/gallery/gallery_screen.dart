@@ -39,6 +39,8 @@ class _GalleryScreenState extends State<GalleryScreen> {
   int _activePointerCount = 0;
   bool _scrollLockedForPinch = false;
   ScrollHoldController? _scrollHoldController;
+  bool _showQuickGridControls = false;
+  Timer? _quickGridControlsTimer;
 
   @override
   void initState() {
@@ -58,11 +60,23 @@ class _GalleryScreenState extends State<GalleryScreen> {
 
   @override
   void dispose() {
+    _quickGridControlsTimer?.cancel();
     _scrollHoldController?.cancel();
     _scrollController.dispose();
     _scaleController.tileExtent.dispose();
     _scaleController.spacing.dispose();
     super.dispose();
+  }
+
+  void _showQuickGridControlsPrompt() {
+    _quickGridControlsTimer?.cancel();
+    if (!_showQuickGridControls) {
+      setState(() => _showQuickGridControls = true);
+    }
+    _quickGridControlsTimer = Timer(const Duration(seconds: 4), () {
+      if (!mounted) return;
+      setState(() => _showQuickGridControls = false);
+    });
   }
 
   void _handlePointerDown(PointerDownEvent event) {
@@ -143,18 +157,19 @@ class _GalleryScreenState extends State<GalleryScreen> {
                 ),
                 actions: [
                   IconButton(
-                    tooltip: 'Grid size',
-                    icon: const Icon(Icons.grid_view_rounded),
-                    onPressed: () => _showGridControls(context),
-                  ),
-                  IconButton(
                     tooltip: 'Performance overlay',
                     icon: const Icon(Icons.speed_rounded),
                     onPressed: widget.perfStats.toggleOverlay,
                   ),
                 ],
               ),
-              body: Stack(children: [_buildGrid(), _buildScaleOverlay()]),
+              body: Stack(
+                children: [
+                  _buildGrid(),
+                  _buildScaleOverlay(),
+                  _buildQuickGridControlsPrompt(),
+                ],
+              ),
             );
           },
         );
@@ -254,6 +269,13 @@ class _GalleryScreenState extends State<GalleryScreen> {
                                     _lastThumbSizePx;
                               },
                               onScaleEnd: (_) {
+                                final start = _scaleStartExtent;
+                                final end = _scaleController.tileExtent.value;
+                                final didChange =
+                                    start != null && (end - start).abs() >= 1;
+                                final shouldPrompt =
+                                    _isScaling && didChange && mounted;
+
                                 _scaleStartExtent = null;
                                 _thumbSizePxLockedWhileScaling = null;
                                 unawaited(
@@ -262,6 +284,9 @@ class _GalleryScreenState extends State<GalleryScreen> {
                                   ),
                                 );
                                 setState(() => _isScaling = false);
+                                if (shouldPrompt) {
+                                  _showQuickGridControlsPrompt();
+                                }
                               },
                               onScaleUpdate: (details) {
                                 final start = _scaleStartExtent;
@@ -406,6 +431,70 @@ class _GalleryScreenState extends State<GalleryScreen> {
                         ).textTheme.labelMedium?.copyWith(color: Colors.white),
                       );
                     },
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildQuickGridControlsPrompt() {
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
+    final fg = colorScheme.onSurface.withValues(alpha: 0.75);
+
+    return Align(
+      alignment: Alignment.bottomCenter,
+      child: SafeArea(
+        minimum: const EdgeInsets.only(bottom: 14),
+        child: AnimatedSlide(
+          duration: const Duration(milliseconds: 220),
+          curve: Curves.easeOutCubic,
+          offset: _showQuickGridControls ? Offset.zero : const Offset(0, 0.25),
+          child: AnimatedOpacity(
+            duration: const Duration(milliseconds: 160),
+            opacity: _showQuickGridControls ? 1 : 0,
+            child: Material(
+              color: Colors.transparent,
+              child: DecoratedBox(
+                decoration: ShapeDecoration(
+                  color: colorScheme.surfaceContainerHighest.withValues(
+                    alpha: 0.7,
+                  ),
+                  shape: const StadiumBorder(
+                    side: BorderSide(color: Colors.white12),
+                  ),
+                  shadows: [
+                    BoxShadow(
+                      color: Colors.black.withValues(alpha: 0.18),
+                      blurRadius: 14,
+                      offset: const Offset(0, 6),
+                    ),
+                  ],
+                ),
+                child: InkWell(
+                  onTap: _showQuickGridControls
+                      ? () async {
+                          setState(() => _showQuickGridControls = false);
+                          await _showGridControls(context);
+                        }
+                      : null,
+                  onLongPress: _showQuickGridControls
+                      ? () {
+                          _quickGridControlsTimer?.cancel();
+                          setState(() => _showQuickGridControls = false);
+                        }
+                      : null,
+                  customBorder: const StadiumBorder(),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 10,
+                    ),
+                    child: Icon(Icons.tune_rounded, size: 18, color: fg),
                   ),
                 ),
               ),
