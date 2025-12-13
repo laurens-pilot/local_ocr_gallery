@@ -12,6 +12,7 @@ import 'package:video_player/video_player.dart';
 
 import '../../media/media_item.dart';
 import '../../media/media_repository.dart';
+import 'file_info_sheet.dart';
 import 'text_detection_page.dart';
 
 class ViewerScreen extends StatelessWidget {
@@ -198,6 +199,7 @@ class _PhotoViewerState extends State<_PhotoViewer> {
   static final Map<String, bool> _hasTextCache = <String, bool>{};
 
   final MobileOcr _ocrPlugin = MobileOcr();
+  final PhotoViewController _photoViewController = PhotoViewController();
   ImageProvider? _fullImage;
   String? _unavailableMessage;
   bool _showBusyIndicator = false;
@@ -519,6 +521,7 @@ class _PhotoViewerState extends State<_PhotoViewer> {
     if (_displayImageStream != null && existingListener != null) {
       _displayImageStream!.removeListener(existingListener);
     }
+    _photoViewController.dispose();
     _motionController?.dispose();
     super.dispose();
   }
@@ -531,133 +534,144 @@ class _PhotoViewerState extends State<_PhotoViewer> {
 
     return Hero(
       tag: widget.item.id,
-      child: Stack(
-        fit: StackFit.expand,
-        children: [
-          ColoredBox(
-            color: Colors.black,
-            child: PhotoView.customChild(
-              backgroundDecoration: const BoxDecoration(color: Colors.black),
-              minScale: PhotoViewComputedScale.contained,
-              maxScale: PhotoViewComputedScale.covered * 3,
-              initialScale: PhotoViewComputedScale.contained,
-              childSize: childSize,
-              onTapUp: _motionAvailable ? _handleTapUp : null,
-              child: SizedBox(
-                width: childSize.width,
-                height: childSize.height,
-                child: Stack(
-                  fit: StackFit.expand,
-                  children: [
-                    Image(
-                      image: _heroThumb,
-                      fit: BoxFit.contain,
-                      filterQuality: FilterQuality.low,
-                      gaplessPlayback: true,
-                      errorBuilder: (context, _, __) => const SizedBox.shrink(),
-                    ),
-                    if (fullImage != null)
+      child: ViewerFileInfoSwipeWrapper(
+        controller: _photoViewController,
+        repository: widget.repository,
+        item: widget.item,
+        thumbnail: _heroThumb,
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            ColoredBox(
+              color: Colors.black,
+              child: PhotoView.customChild(
+                controller: _photoViewController,
+                backgroundDecoration: const BoxDecoration(color: Colors.black),
+                minScale: PhotoViewComputedScale.contained,
+                maxScale: PhotoViewComputedScale.covered * 3,
+                initialScale: PhotoViewComputedScale.contained,
+                childSize: childSize,
+                onTapUp: _motionAvailable ? _handleTapUp : null,
+                child: SizedBox(
+                  width: childSize.width,
+                  height: childSize.height,
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
                       Image(
-                        image: fullImage,
+                        image: _heroThumb,
                         fit: BoxFit.contain,
-                        filterQuality: FilterQuality.high,
+                        filterQuality: FilterQuality.low,
                         gaplessPlayback: true,
-                        frameBuilder: (context, child, frame, wasSyncLoaded) {
-                          final opacity = wasSyncLoaded || frame != null
-                              ? 1.0
-                              : 0.0;
-                          return AnimatedOpacity(
-                            opacity: opacity,
-                            duration: const Duration(milliseconds: 220),
-                            curve: Curves.easeOutCubic,
-                            child: child,
-                          );
-                        },
-                        errorBuilder: (context, _, __) {
-                          return const SizedBox.shrink();
-                        },
+                        errorBuilder: (context, _, __) =>
+                            const SizedBox.shrink(),
                       ),
-                    if (_motionAvailable && _motionController != null)
-                      IgnorePointer(
-                        child: Stack(
-                          fit: StackFit.expand,
-                          children: [
-                            Center(
-                              child: AspectRatio(
-                                aspectRatio:
-                                    _motionController!.value.aspectRatio == 0
-                                    ? 1
-                                    : _motionController!.value.aspectRatio,
-                                child: VideoPlayer(_motionController!),
-                              ),
-                            ),
-                          ],
+                      if (fullImage != null)
+                        Image(
+                          image: fullImage,
+                          fit: BoxFit.contain,
+                          filterQuality: FilterQuality.high,
+                          gaplessPlayback: true,
+                          frameBuilder: (context, child, frame, wasSyncLoaded) {
+                            final opacity = wasSyncLoaded || frame != null
+                                ? 1.0
+                                : 0.0;
+                            return AnimatedOpacity(
+                              opacity: opacity,
+                              duration: const Duration(milliseconds: 220),
+                              curve: Curves.easeOutCubic,
+                              child: child,
+                            );
+                          },
+                          errorBuilder: (context, _, __) {
+                            return const SizedBox.shrink();
+                          },
                         ),
-                      ),
-                  ],
-                ),
-              ),
-            ),
-          ),
-          if (_showBusyIndicator &&
-              fullImage == null &&
-              unavailableMessage == null)
-            const Center(
-              child: SizedBox.square(
-                dimension: 28,
-                child: CircularProgressIndicator(strokeWidth: 2),
-              ),
-            ),
-          if (unavailableMessage != null)
-            _NotAvailableOverlay(message: unavailableMessage, onRetry: _retry),
-          if (unavailableMessage == null &&
-              !_ocrIsChecking &&
-              _ocrHasText &&
-              _ocrImagePath != null)
-            Positioned(
-              bottom: MediaQuery.paddingOf(context).bottom + 72.0,
-              left: 0,
-              right: 0,
-              child: Center(
-                child: GestureDetector(
-                  onTap: _openTextSelection,
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 12,
-                      vertical: 8,
-                    ),
-                    decoration: BoxDecoration(
-                      color: Colors.black.withAlpha(160),
-                      borderRadius: BorderRadius.circular(60),
-                      border: Border.all(
-                        color: Colors.white.withAlpha(60),
-                        width: 0.5,
-                      ),
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Container(
-                          width: 8,
-                          height: 8,
-                          decoration: BoxDecoration(
-                            color: Theme.of(context).colorScheme.primary,
-                            shape: BoxShape.circle,
+                      if (_motionAvailable && _motionController != null)
+                        IgnorePointer(
+                          child: Stack(
+                            fit: StackFit.expand,
+                            children: [
+                              Center(
+                                child: AspectRatio(
+                                  aspectRatio:
+                                      _motionController!.value.aspectRatio == 0
+                                      ? 1
+                                      : _motionController!.value.aspectRatio,
+                                  child: VideoPlayer(_motionController!),
+                                ),
+                              ),
+                            ],
                           ),
                         ),
-                        const SizedBox(width: 8),
-                        Text(
-                          'Select text',
-                          style: Theme.of(context).textTheme.labelMedium
-                              ?.copyWith(color: Colors.white),
-                        ),
-                      ],
-                    ),
+                    ],
                   ),
                 ),
               ),
             ),
-        ],
+            if (_showBusyIndicator &&
+                fullImage == null &&
+                unavailableMessage == null)
+              const Center(
+                child: SizedBox.square(
+                  dimension: 28,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                ),
+              ),
+            if (unavailableMessage != null)
+              _NotAvailableOverlay(
+                message: unavailableMessage,
+                onRetry: _retry,
+              ),
+            if (unavailableMessage == null &&
+                !_ocrIsChecking &&
+                _ocrHasText &&
+                _ocrImagePath != null)
+              Positioned(
+                bottom: MediaQuery.paddingOf(context).bottom + 72.0,
+                left: 0,
+                right: 0,
+                child: Center(
+                  child: GestureDetector(
+                    onTap: _openTextSelection,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 8,
+                      ),
+                      decoration: BoxDecoration(
+                        color: Colors.black.withAlpha(160),
+                        borderRadius: BorderRadius.circular(60),
+                        border: Border.all(
+                          color: Colors.white.withAlpha(60),
+                          width: 0.5,
+                        ),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Container(
+                            width: 8,
+                            height: 8,
+                            decoration: BoxDecoration(
+                              color: Theme.of(context).colorScheme.primary,
+                              shape: BoxShape.circle,
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Text(
+                            'Select text',
+                            style: Theme.of(context).textTheme.labelMedium
+                                ?.copyWith(color: Colors.white),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        ),
       ),
     );
   }
