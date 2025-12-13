@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
+import 'package:mobile_ocr/mobile_ocr.dart';
 import 'package:motion_photos/motion_photos.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:photo_view/photo_view.dart';
@@ -11,6 +12,7 @@ import 'package:video_player/video_player.dart';
 
 import '../../media/media_item.dart';
 import '../../media/media_repository.dart';
+import 'text_detection_page.dart';
 
 class ViewerScreen extends StatelessWidget {
   const ViewerScreen({
@@ -193,6 +195,9 @@ class _PhotoViewer extends StatefulWidget {
 }
 
 class _PhotoViewerState extends State<_PhotoViewer> {
+  static final Map<String, bool> _hasTextCache = <String, bool>{};
+
+  final MobileOcr _ocrPlugin = MobileOcr();
   ImageProvider? _fullImage;
   String? _unavailableMessage;
   bool _showBusyIndicator = false;
@@ -205,6 +210,10 @@ class _PhotoViewerState extends State<_PhotoViewer> {
   Future<void>? _motionInitFuture;
   ImageStream? _displayImageStream;
   ImageStreamListener? _displayImageStreamListener;
+  int _ocrRequestId = 0;
+  bool _ocrHasText = false;
+  bool _ocrIsChecking = false;
+  String? _ocrImagePath;
 
   late final ImageProvider _heroThumb = widget.item.thumbnailProvider(
     widget.repository,
@@ -299,8 +308,10 @@ class _PhotoViewerState extends State<_PhotoViewer> {
     setState(() {
       _showBusyIndicator = false;
       _fullImage = FileImage(resolvedFile);
+      _ocrImagePath = resolvedFile.path;
     });
     _updateDisplaySizeFromProvider(_fullImage!);
+    unawaited(_checkHasText(resolvedFile.path));
     await _maybeInitMotion(entity, resolvedFile);
   }
 
@@ -309,9 +320,61 @@ class _PhotoViewerState extends State<_PhotoViewer> {
       _unavailableMessage = null;
       _fullImage = null;
       _showBusyIndicator = false;
+      _ocrHasText = false;
+      _ocrIsChecking = false;
+      _ocrImagePath = null;
     });
+    _ocrRequestId++;
     _updateDisplaySizeFromProvider(_heroThumb);
     _loadFullQuality();
+  }
+
+  Future<void> _checkHasText(String imagePath) async {
+    final cacheKey = widget.item.id;
+    final cached = _hasTextCache[cacheKey];
+    if (cached != null) {
+      if (!mounted) return;
+      setState(() {
+        _ocrHasText = cached;
+        _ocrIsChecking = false;
+      });
+      return;
+    }
+
+    final requestId = ++_ocrRequestId;
+    if (mounted) {
+      setState(() {
+        _ocrIsChecking = true;
+        _ocrHasText = false;
+      });
+    }
+
+    bool hasText = false;
+    try {
+      hasText = await _ocrPlugin.hasText(imagePath: imagePath);
+    } catch (_) {
+      hasText = false;
+    }
+
+    if (!mounted || requestId != _ocrRequestId) return;
+
+    _hasTextCache[cacheKey] = hasText;
+    setState(() {
+      _ocrHasText = hasText;
+      _ocrIsChecking = false;
+    });
+  }
+
+  Future<void> _openTextSelection() async {
+    final path = _ocrImagePath;
+    if (path == null) return;
+    if (!mounted) return;
+
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => TextDetectionPage(imagePath: path),
+      ),
+    );
   }
 
   Future<void> _maybeInitMotion(AssetEntity entity, File resolvedFile) async {
@@ -547,6 +610,53 @@ class _PhotoViewerState extends State<_PhotoViewer> {
             ),
           if (unavailableMessage != null)
             _NotAvailableOverlay(message: unavailableMessage, onRetry: _retry),
+          if (unavailableMessage == null &&
+              !_ocrIsChecking &&
+              _ocrHasText &&
+              _ocrImagePath != null)
+            Positioned(
+              bottom: MediaQuery.paddingOf(context).bottom + 72.0,
+              left: 0,
+              right: 0,
+              child: Center(
+                child: GestureDetector(
+                  onTap: _openTextSelection,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 8,
+                    ),
+                    decoration: BoxDecoration(
+                      color: Colors.black.withAlpha(160),
+                      borderRadius: BorderRadius.circular(60),
+                      border: Border.all(
+                        color: Colors.white.withAlpha(60),
+                        width: 0.5,
+                      ),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Container(
+                          width: 8,
+                          height: 8,
+                          decoration: BoxDecoration(
+                            color: Theme.of(context).colorScheme.primary,
+                            shape: BoxShape.circle,
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Text(
+                          'Select text',
+                          style: Theme.of(context).textTheme.labelMedium
+                              ?.copyWith(color: Colors.white),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
         ],
       ),
     );

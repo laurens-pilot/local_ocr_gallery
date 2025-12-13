@@ -176,6 +176,15 @@ packages:
       url: "https://pub.dev"
     source: hosted
     version: "1.16.0"
+  mobile_ocr:
+    dependency: "direct main"
+    description:
+      path: "."
+      ref: full_offline
+      resolved-ref: "71846d4d23fb504d3f233fdd70e8486792e65da0"
+      url: "https://github.com/laurens-pilot/mobile_ocr"
+    source: git
+    version: "1.0.0"
   motion_photos:
     dependency: "direct main"
     description:
