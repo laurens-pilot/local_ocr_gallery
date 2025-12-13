@@ -47,19 +47,15 @@ flutter run
    Our thumbnail disk cache currently grows without bound and should be capped to prevent storage bloat over time. Implement a simple on-startup eviction pass in `lib/media/thumbnail_cache.dart` that scans the cache directory, sums bytes, sorts by last-modified, and deletes oldest files until under a configured cap (e.g., 256–1024MB). Make sure reads/writes “touch” the file (update last-modified) so eviction approximates LRU, and run the scan asynchronously (after first frame) to avoid blocking gallery startup.
    In `lib/media/media_repository.dart`, `_entitiesById` should also be bounded (e.g., an LRU of a few thousand entries) since `AssetEntity` objects can retain native resources. Switching `_entitiesById` to a `LinkedHashMap` LRU (remove oldest when over limit; move-to-end on access) is enough, because the app can always re-fetch an entity by id for the viewer when needed.
 
-2. **Library change notifications (keep the grid in sync)**
-   Today the gallery updates only on manual refresh; it should react to photo/video adds and deletes. In `lib/media/media_repository.dart`, start notifications during `init()` with `PhotoManager.startChangeNotify()` and register a `PhotoManager.addChangeCallback` handler; store and remove the callback on dispose/shutdown. Changes often arrive in bursts, so debounce with a `Timer` (e.g., 250–750ms) and then refresh in a single pass.
-   For the simplest correct behavior, implement a `refresh()` method that re-reads `_assetCount`, resets paging state (`_nextRangeStart = 0`), clears `_entitiesById`, and reloads the first few pages. Once stable, optimize to incremental updates by removing missing ids from `itemsNotifier` and only paging in new items at the front.
-
-3. **Thumbnail prefetch + request scheduling/cancellation**
+2. **Thumbnail prefetch + request scheduling/cancellation**
    Fast fling smoothness improves when thumbnails are warmed ahead of the viewport. Use scroll metrics in `lib/ui/gallery/gallery_screen.dart` to compute a visible row range and a prefetch window (e.g., current ±2 screens), then prefetch ids for that range. The most native-friendly path is `PhotoCachingManager.requestCacheAssetsWithIds` at the same `ThumbnailSize` used for the grid so iOS/Android can populate their internal thumbnail caches.
-   Keep prefetch work bounded: add a small concurrency limit (e.g., 4–8) for disk-cache writes and avoid issuing duplicate prefetches for the same `(id, sizePx)` by reusing the existing in-flight map in `lib/media/media_repository.dart`. If you add cancellation, prefer canceling only *prefetch* requests (not on-screen tiles) and use `PMCancelToken` on iOS/macOS; on Android, focus on concurrency limiting since cancellation support is more limited.
+   Keep prefetch work bounded: add a small concurrency limit (e.g., 4–8) for disk-cache writes and avoid issuing duplicate prefetches for the same `(id, sizePx)` by reusing the existing in-flight map in `lib/media/media_repository.dart`. If you add cancellation, prefer canceling only _prefetch_ requests (not on-screen tiles) and use `PMCancelToken` on iOS/macOS; on Android, focus on concurrency limiting since cancellation support is more limited.
 
-4. **iOS “Limited Photos” picker flow**
+3. **iOS “Limited Photos” picker flow**
    When `permissionState == PermissionState.limited`, users expect an in-app way to expand the selection. Add a visible CTA (e.g., in `PermissionsScreen` and/or the gallery app bar overflow) that calls `PhotoManager.presentLimited(type: RequestType.common)` and then triggers a repository refresh. After the picker returns, re-check permission state and re-index so newly allowed assets appear without restarting the app.
    Keep “Open settings” as the fallback, and gate the picker CTA to iOS only so Android doesn’t show dead controls.
 
-5. **Viewer robustness (progressive load + edge cases)**
+4. **Viewer robustness (progressive load + edge cases)**
    The viewer should feel instant: start with the same hero thumbnail used in the grid, then progressively swap to a higher-quality source once available. A practical approach is to show the hero thumb immediately and, in parallel, load `AssetEntity.file`/`originFile` (or a platform URL) and fade to `FileImage` for the final render; keep failure modes explicit (missing file, unsupported format, iCloud-only asset).
    For videos, consider using `AssetEntity.getMediaUrl()` where available to avoid costly exports/copies, and fall back to file-based playback when needed. Also handle lifecycle: pause video when app backgrounding and avoid reinitializing controllers on every rebuild by keeping them in state and disposing reliably.
 

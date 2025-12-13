@@ -32,9 +32,16 @@ class _LocalGalleryAppState extends State<LocalGalleryApp> {
 
     if (widget.autoInit) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
         widget.repository.init();
       });
     }
+  }
+
+  @override
+  void dispose() {
+    widget.repository.dispose();
+    super.dispose();
   }
 
   @override

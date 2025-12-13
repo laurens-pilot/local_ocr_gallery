@@ -37,13 +37,8 @@ class _PhotoViewer extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final entity = repository.entityForId(item.id);
-    if (entity == null) {
-      return const Center(child: CircularProgressIndicator());
-    }
-
     return FutureBuilder<File?>(
-      future: entity.file,
+      future: repository.getFileForId(item.id),
       builder: (context, snapshot) {
         if (snapshot.connectionState != ConnectionState.done) {
           return const Center(child: CircularProgressIndicator());
@@ -77,6 +72,7 @@ class _VideoViewer extends StatefulWidget {
 class _VideoViewerState extends State<_VideoViewer> {
   VideoPlayerController? _controller;
   Future<void>? _initFuture;
+  String? _unavailableMessage;
 
   @override
   void initState() {
@@ -85,11 +81,14 @@ class _VideoViewerState extends State<_VideoViewer> {
   }
 
   Future<void> _init() async {
-    final entity = widget.repository.entityForId(widget.item.id);
-    if (entity == null) return;
-    final file = await entity.file;
+    final file = await widget.repository.getFileForId(widget.item.id);
     if (!mounted) return;
-    if (file == null) return;
+    if (file == null) {
+      setState(() {
+        _unavailableMessage = 'This item is not available offline.';
+      });
+      return;
+    }
 
     final controller = VideoPlayerController.file(file);
     setState(() {
@@ -109,6 +108,11 @@ class _VideoViewerState extends State<_VideoViewer> {
 
   @override
   Widget build(BuildContext context) {
+    final unavailableMessage = _unavailableMessage;
+    if (unavailableMessage != null) {
+      return _NotAvailable(message: unavailableMessage);
+    }
+
     final controller = _controller;
     final initFuture = _initFuture;
 

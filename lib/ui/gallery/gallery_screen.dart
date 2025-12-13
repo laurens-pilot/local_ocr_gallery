@@ -105,11 +105,6 @@ class _GalleryScreenState extends State<GalleryScreen> {
                     icon: const Icon(Icons.speed_rounded),
                     onPressed: widget.perfStats.toggleOverlay,
                   ),
-                  IconButton(
-                    tooltip: 'Refresh',
-                    icon: const Icon(Icons.refresh_rounded),
-                    onPressed: widget.repository.requestPermissionAgain,
-                  ),
                 ],
               ),
               body: Stack(children: [_buildGrid(), _buildScaleOverlay()]),
