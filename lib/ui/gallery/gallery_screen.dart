@@ -276,11 +276,15 @@ class _GalleryScreenState extends State<GalleryScreen> {
                           TextButton(
                             onPressed: () =>
                                 applySelection({LocalSettings.galleryAlbumAll}),
+                            style: TextButton.styleFrom(
+                              foregroundColor: theme.colorScheme.onSurface
+                                  .withValues(alpha: 0.55),
+                            ),
                             child: const Text('Clear'),
                           ),
                         IconButton(
                           onPressed: () => Navigator.of(context).pop(),
-                          icon: const Icon(Icons.check_rounded),
+                          icon: Icon(Icons.check_rounded, color: selectedColor),
                         ),
                       ],
                     ),

@@ -29,7 +29,7 @@ class LocalSettings {
     for (final mode in GalleryViewMode.values) {
       if (mode.name == raw) return mode;
     }
-    return GalleryViewMode.continuous;
+    return GalleryViewMode.month;
   }
 
   bool get hasGalleryAlbumSelection =>
