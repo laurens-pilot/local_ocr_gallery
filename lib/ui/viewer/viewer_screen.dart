@@ -196,6 +196,9 @@ class _PhotoViewerState extends State<_PhotoViewer> {
   bool _showBusyIndicator = false;
   bool _startedLoading = false;
   Future<void>? _loadFuture;
+  Size? _displaySize;
+  ImageStream? _displayImageStream;
+  ImageStreamListener? _displayImageStreamListener;
 
   late final ImageProvider _heroThumb = widget.item.thumbnailProvider(
     widget.repository,
@@ -207,6 +210,7 @@ class _PhotoViewerState extends State<_PhotoViewer> {
     super.didChangeDependencies();
     if (_startedLoading) return;
     _startedLoading = true;
+    _updateDisplaySizeFromProvider(_heroThumb);
     _loadFullQuality();
   }
 
@@ -290,6 +294,7 @@ class _PhotoViewerState extends State<_PhotoViewer> {
       _showBusyIndicator = false;
       _fullImage = FileImage(resolvedFile);
     });
+    _updateDisplaySizeFromProvider(_fullImage!);
   }
 
   void _retry() {
@@ -298,14 +303,47 @@ class _PhotoViewerState extends State<_PhotoViewer> {
       _fullImage = null;
       _showBusyIndicator = false;
     });
+    _updateDisplaySizeFromProvider(_heroThumb);
     _loadFullQuality();
+  }
+
+  void _updateDisplaySizeFromProvider(ImageProvider provider) {
+    final existingListener = _displayImageStreamListener;
+    if (_displayImageStream != null && existingListener != null) {
+      _displayImageStream!.removeListener(existingListener);
+    }
+    final stream = provider.resolve(createLocalImageConfiguration(context));
+    _displayImageStream = stream;
+    _displayImageStreamListener = ImageStreamListener((image, _) {
+      final size = Size(
+        image.image.width.toDouble(),
+        image.image.height.toDouble(),
+      );
+      if (!mounted) {
+        _displaySize = size;
+        return;
+      }
+      if (_displaySize != size) {
+        setState(() => _displaySize = size);
+      }
+    });
+    stream.addListener(_displayImageStreamListener!);
+  }
+
+  @override
+  void dispose() {
+    final existingListener = _displayImageStreamListener;
+    if (_displayImageStream != null && existingListener != null) {
+      _displayImageStream!.removeListener(existingListener);
+    }
+    super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
     final fullImage = _fullImage;
     final unavailableMessage = _unavailableMessage;
-    final childSize = _effectiveChildSize(context);
+    final childSize = _displaySize ?? _effectiveChildSize(context);
 
     return Hero(
       tag: widget.item.id,

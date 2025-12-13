@@ -41,6 +41,8 @@ class _GalleryScreenState extends State<GalleryScreen> {
   ScrollHoldController? _scrollHoldController;
   bool _showQuickGridControls = false;
   Timer? _quickGridControlsTimer;
+  int _titleTapCount = 0;
+  DateTime? _lastTitleTapAt;
 
   @override
   void initState() {
@@ -131,6 +133,7 @@ class _GalleryScreenState extends State<GalleryScreen> {
 
             return Scaffold(
               appBar: AppBar(
+                centerTitle: true,
                 title: ValueListenableBuilder<List<MediaItem>>(
                   valueListenable: widget.repository.itemsNotifier,
                   builder: (context, items, _) {
@@ -138,30 +141,43 @@ class _GalleryScreenState extends State<GalleryScreen> {
                     final subtitle = total > 0
                         ? '${items.length} / $total'
                         : '${items.length}';
-                    return Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        const Text('Local Gallery'),
-                        Text(
-                          subtitle,
-                          style: Theme.of(context).textTheme.labelSmall
-                              ?.copyWith(
-                                color: Theme.of(
-                                  context,
-                                ).colorScheme.onSurface.withValues(alpha: 0.7),
-                              ),
-                        ),
-                      ],
+                    return GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTap: () {
+                        final now = DateTime.now();
+                        final last = _lastTitleTapAt;
+                        _lastTitleTapAt = now;
+
+                        if (last == null ||
+                            now.difference(last) > const Duration(seconds: 2)) {
+                          _titleTapCount = 1;
+                        } else {
+                          _titleTapCount++;
+                        }
+
+                        if (_titleTapCount >= 7) {
+                          _titleTapCount = 0;
+                          widget.perfStats.toggleOverlay();
+                        }
+                      },
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.center,
+                        children: [
+                          const Text('Local Gallery'),
+                          Text(
+                            subtitle,
+                            style: Theme.of(context).textTheme.labelSmall
+                                ?.copyWith(
+                                  color: Theme.of(context).colorScheme.onSurface
+                                      .withValues(alpha: 0.7),
+                                ),
+                          ),
+                        ],
+                      ),
                     );
                   },
                 ),
-                actions: [
-                  IconButton(
-                    tooltip: 'Performance overlay',
-                    icon: const Icon(Icons.speed_rounded),
-                    onPressed: widget.perfStats.toggleOverlay,
-                  ),
-                ],
               ),
               body: Stack(
                 children: [
