@@ -45,6 +45,7 @@ dependencies:
   video_player: ^2.10.1
   shared_preferences: ^2.5.3
   motion_photos: ^1.0.0
+  share_plus: ^12.0.1
 
 dev_dependencies:
   flutter_test:

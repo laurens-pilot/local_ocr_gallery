@@ -163,6 +163,11 @@ class MediaRepository {
     return entity?.file;
   }
 
+  Future<List<String>> deleteByIds(List<String> ids) async {
+    if (ids.isEmpty) return const <String>[];
+    return PhotoManager.editor.deleteWithIds(ids);
+  }
+
   Future<Uint8List> getThumbnailBytes(String id, {required int sizePx}) async {
     final normalizedSizePx = _normalizeThumbSizePx(sizePx);
     final key = '$id@$normalizedSizePx';

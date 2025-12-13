@@ -1,8 +1,11 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:photo_manager/photo_manager.dart';
+import 'package:share_plus/share_plus.dart';
 
 import '../../media/media_item.dart';
 import '../../media/media_repository.dart';
@@ -11,6 +14,7 @@ import '../permissions/permissions_screen.dart';
 import '../viewer/viewer_screen.dart';
 import '../../local_settings.dart';
 import 'grid_scale_controller.dart';
+import 'selection_action_bar.dart';
 
 class GalleryScreen extends StatefulWidget {
   const GalleryScreen({
@@ -32,6 +36,11 @@ class _GalleryScreenState extends State<GalleryScreen> {
   late final GridScaleController _scaleController;
   final _scrollController = ScrollController();
   late final ValueNotifier<GalleryViewMode> _viewModeNotifier;
+  final ValueNotifier<Set<String>> _selectedIdsNotifier = ValueNotifier(
+    const <String>{},
+  );
+  final GlobalKey _shareButtonKey = GlobalKey();
+  bool _selectionActionInProgress = false;
 
   double? _scaleStartExtent;
   int? _thumbSizePxLockedWhileScaling;
@@ -72,6 +81,7 @@ class _GalleryScreenState extends State<GalleryScreen> {
     _scrollController.dispose();
     _viewModeNotifier.removeListener(_onViewModeChanged);
     _viewModeNotifier.dispose();
+    _selectedIdsNotifier.dispose();
     widget.repository.albumSelectionNotifier.removeListener(
       _onAlbumSelectionChanged,
     );
@@ -81,6 +91,7 @@ class _GalleryScreenState extends State<GalleryScreen> {
   }
 
   void _onAlbumSelectionChanged() {
+    _clearSelection();
     final selection = widget.repository.albumSelectionNotifier.value;
     if (selection == null) {
       unawaited(widget.settings.clearGalleryAlbumSelection());
@@ -105,6 +116,7 @@ class _GalleryScreenState extends State<GalleryScreen> {
   }
 
   void _onViewModeChanged() {
+    _clearSelection();
     unawaited(widget.settings.setGalleryViewMode(_viewModeNotifier.value));
     if (_scrollController.hasClients) {
       unawaited(
@@ -155,6 +167,178 @@ class _GalleryScreenState extends State<GalleryScreen> {
     setState(() {});
   }
 
+  bool get _hasSelection => _selectedIdsNotifier.value.isNotEmpty;
+
+  void _toggleSelection(String id) {
+    HapticFeedback.selectionClick();
+    final current = _selectedIdsNotifier.value;
+    final next = current.contains(id)
+        ? (current.toSet()..remove(id))
+        : (current.toSet()..add(id));
+    _selectedIdsNotifier.value = Set.unmodifiable(next);
+  }
+
+  void _clearSelection() {
+    if (!_hasSelection) return;
+    _selectedIdsNotifier.value = const <String>{};
+  }
+
+  Rect? _sharePositionOrigin() {
+    final shareContext = _shareButtonKey.currentContext;
+    final renderObject = shareContext?.findRenderObject();
+    if (renderObject is! RenderBox) return null;
+    final origin = renderObject.localToGlobal(Offset.zero);
+    return origin & renderObject.size;
+  }
+
+  Future<void> _shareSelected(BuildContext context) async {
+    if (_selectionActionInProgress) return;
+
+    final ids = _selectedIdsNotifier.value.toList(growable: false);
+    if (ids.isEmpty) return;
+
+    _selectionActionInProgress = true;
+    final messenger = ScaffoldMessenger.of(context);
+    final navigator = Navigator.of(context, rootNavigator: true);
+    var dialogPushed = false;
+    try {
+      if (!context.mounted) return;
+      showDialog<void>(
+        context: context,
+        barrierDismissible: false,
+        builder: (context) {
+          return const Center(child: CircularProgressIndicator());
+        },
+      );
+      dialogPushed = true;
+
+      final shareFiles = <XFile>[];
+      var missing = 0;
+      for (final id in ids) {
+        final file = await widget.repository.getFileForId(id);
+        if (file == null) {
+          missing++;
+          continue;
+        }
+        shareFiles.add(XFile(file.path));
+      }
+
+      if (dialogPushed && navigator.canPop()) navigator.pop();
+      dialogPushed = false;
+
+      if (!context.mounted) return;
+      if (shareFiles.isEmpty) {
+        messenger.showSnackBar(
+          const SnackBar(content: Text('Unable to access selected files.')),
+        );
+        return;
+      }
+
+      final origin = _sharePositionOrigin();
+      await SharePlus.instance.share(
+        ShareParams(files: shareFiles, sharePositionOrigin: origin),
+      );
+
+      if (missing > 0 && context.mounted) {
+        messenger.showSnackBar(
+          SnackBar(
+            content: Text(
+              'Shared ${shareFiles.length} file(s). Skipped $missing.',
+            ),
+          ),
+        );
+      }
+    } catch (e) {
+      if (!context.mounted) return;
+      messenger.showSnackBar(SnackBar(content: Text('Share failed: $e')));
+    } finally {
+      if (dialogPushed && navigator.canPop()) navigator.pop();
+      _selectionActionInProgress = false;
+    }
+  }
+
+  Future<void> _confirmAndDeleteSelected(BuildContext context) async {
+    if (_selectionActionInProgress) return;
+
+    final ids = _selectedIdsNotifier.value.toList(growable: false);
+    if (ids.isEmpty) return;
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) {
+        final count = ids.length;
+        return AlertDialog(
+          title: const Text('Delete'),
+          content: Text(
+            count == 1
+                ? 'Delete this item from your library?'
+                : 'Delete $count items from your library?',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(false),
+              child: const Text('Cancel'),
+            ),
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(true),
+              style: TextButton.styleFrom(
+                foregroundColor: Theme.of(context).colorScheme.error,
+              ),
+              child: const Text('Delete'),
+            ),
+          ],
+        );
+      },
+    );
+    if (confirmed != true) return;
+    if (!context.mounted) return;
+
+    _selectionActionInProgress = true;
+    final messenger = ScaffoldMessenger.of(context);
+    final navigator = Navigator.of(context, rootNavigator: true);
+    var dialogPushed = false;
+    try {
+      if (!context.mounted) return;
+      showDialog<void>(
+        context: context,
+        barrierDismissible: false,
+        builder: (context) {
+          return const Center(child: CircularProgressIndicator());
+        },
+      );
+      dialogPushed = true;
+
+      final deleted = await widget.repository.deleteByIds(ids);
+
+      if (dialogPushed && navigator.canPop()) navigator.pop();
+      dialogPushed = false;
+
+      if (!context.mounted) return;
+      if (deleted.isEmpty) return;
+
+      final nextSelected = _selectedIdsNotifier.value.toSet()
+        ..removeAll(deleted);
+      _selectedIdsNotifier.value = Set.unmodifiable(nextSelected);
+
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text(
+            deleted.length == 1
+                ? 'Deleted 1 item.'
+                : 'Deleted ${deleted.length} items.',
+          ),
+        ),
+      );
+      unawaited(widget.repository.refresh());
+    } catch (e) {
+      if (!context.mounted) return;
+      messenger.showSnackBar(SnackBar(content: Text('Delete failed: $e')));
+    } finally {
+      if (dialogPushed && navigator.canPop()) navigator.pop();
+      _selectionActionInProgress = false;
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return ValueListenableBuilder<PermissionState>(
@@ -178,21 +362,82 @@ class _GalleryScreenState extends State<GalleryScreen> {
               );
             }
 
-            return Scaffold(
-              appBar: AppBar(
-                centerTitle: true,
-                title: _AlbumPickerAppBarTitle(
-                  repository: widget.repository,
-                  perfStats: widget.perfStats,
-                  onPickAlbum: () => _showAlbumPicker(context),
+            return ValueListenableBuilder<Set<String>>(
+              valueListenable: _selectedIdsNotifier,
+              builder: (context, selectedIds, child) {
+                return PopScope(
+                  canPop: selectedIds.isEmpty,
+                  onPopInvokedWithResult: (didPop, _) {
+                    if (didPop) return;
+                    if (selectedIds.isNotEmpty) _clearSelection();
+                  },
+                  child: child!,
+                );
+              },
+              child: Scaffold(
+                appBar: AppBar(
+                  centerTitle: true,
+                  title: _AlbumPickerAppBarTitle(
+                    repository: widget.repository,
+                    perfStats: widget.perfStats,
+                    onPickAlbum: () => _showAlbumPicker(context),
+                  ),
                 ),
-              ),
-              body: Stack(
-                children: [
-                  _buildGrid(),
-                  _buildScaleOverlay(),
-                  _buildQuickGridControlsPrompt(),
-                ],
+                body: Stack(
+                  children: [
+                    _buildGrid(),
+                    _buildScaleOverlay(),
+                    ValueListenableBuilder<Set<String>>(
+                      valueListenable: _selectedIdsNotifier,
+                      builder: (context, selectedIds, _) {
+                        if (selectedIds.isNotEmpty) {
+                          return const SizedBox.shrink();
+                        }
+                        return _buildQuickGridControlsPrompt();
+                      },
+                    ),
+                  ],
+                ),
+                bottomNavigationBar: ValueListenableBuilder<Set<String>>(
+                  valueListenable: _selectedIdsNotifier,
+                  builder: (context, selectedIds, _) {
+                    return AnimatedSwitcher(
+                      duration: const Duration(milliseconds: 220),
+                      switchInCurve: Curves.easeOutCubic,
+                      switchOutCurve: Curves.easeInCubic,
+                      transitionBuilder: (child, animation) {
+                        final slide =
+                            Tween<Offset>(
+                              begin: const Offset(0, 0.2),
+                              end: Offset.zero,
+                            ).animate(
+                              CurvedAnimation(
+                                parent: animation,
+                                curve: Curves.easeOutCubic,
+                              ),
+                            );
+                        return SlideTransition(
+                          position: slide,
+                          child: FadeTransition(
+                            opacity: animation,
+                            child: child,
+                          ),
+                        );
+                      },
+                      child: selectedIds.isEmpty
+                          ? const SizedBox.shrink(key: ValueKey('empty'))
+                          : GallerySelectionActionBar(
+                              key: const ValueKey('bar'),
+                              selectedCount: selectedIds.length,
+                              shareButtonKey: _shareButtonKey,
+                              onCancel: _clearSelection,
+                              onShare: () => _shareSelected(context),
+                              onDelete: () =>
+                                  _confirmAndDeleteSelected(context),
+                            ),
+                    );
+                  },
+                ),
               ),
             );
           },
@@ -570,6 +815,10 @@ class _GalleryScreenState extends State<GalleryScreen> {
                                                               thumbSizePx,
                                                           repository:
                                                               widget.repository,
+                                                          selectedIdsListenable:
+                                                              _selectedIdsNotifier,
+                                                          onToggleSelection:
+                                                              _toggleSelection,
                                                         ),
                                                       ),
                                                     );
@@ -650,6 +899,10 @@ class _GalleryScreenState extends State<GalleryScreen> {
                                                             thumbSizePx,
                                                         repository:
                                                             widget.repository,
+                                                        selectedIdsListenable:
+                                                            _selectedIdsNotifier,
+                                                        onToggleSelection:
+                                                            _toggleSelection,
                                                       ),
                                                     ),
                                                   );
@@ -1182,6 +1435,8 @@ class _GridRow extends StatelessWidget {
     required this.spacing,
     required this.thumbSizePx,
     required this.repository,
+    required this.selectedIdsListenable,
+    required this.onToggleSelection,
   });
 
   final List<MediaItem> items;
@@ -1191,6 +1446,8 @@ class _GridRow extends StatelessWidget {
   final double spacing;
   final int thumbSizePx;
   final MediaRepository repository;
+  final ValueListenable<Set<String>> selectedIdsListenable;
+  final ValueChanged<String> onToggleSelection;
 
   @override
   Widget build(BuildContext context) {
@@ -1206,7 +1463,9 @@ class _GridRow extends StatelessWidget {
             tileExtent: tileExtent,
             repository: repository,
             thumbSizePx: thumbSizePx,
-            onTap: () {
+            selectedIdsListenable: selectedIdsListenable,
+            onToggleSelection: () => onToggleSelection(item.id),
+            onOpen: () {
               Navigator.of(context).push(
                 MaterialPageRoute<void>(
                   builder: (_) => ViewerScreen(
@@ -1232,14 +1491,18 @@ class _MediaTile extends StatelessWidget {
     required this.tileExtent,
     required this.repository,
     required this.thumbSizePx,
-    required this.onTap,
+    required this.selectedIdsListenable,
+    required this.onToggleSelection,
+    required this.onOpen,
   });
 
   final MediaItem item;
   final double tileExtent;
   final MediaRepository repository;
   final int thumbSizePx;
-  final VoidCallback onTap;
+  final ValueListenable<Set<String>> selectedIdsListenable;
+  final VoidCallback onToggleSelection;
+  final VoidCallback onOpen;
 
   @override
   Widget build(BuildContext context) {
@@ -1266,52 +1529,96 @@ class _MediaTile extends StatelessWidget {
       errorBuilder: (context, _, __) => const SizedBox.shrink(),
     );
 
-    return ClipRRect(
-      borderRadius: borderRadius,
-      child: Material(
-        color: Theme.of(
-          context,
-        ).colorScheme.surfaceContainerHighest.withValues(alpha: 0.25),
-        child: InkWell(
-          onTap: onTap,
-          child: Stack(
-            fit: StackFit.expand,
-            children: [
-              Hero(tag: item.id, child: image),
-              if (item.type == MediaItemType.video && item.duration != null)
-                Positioned(
-                  right: inset,
-                  bottom: inset,
-                  child: ConstrainedBox(
-                    constraints: BoxConstraints(
-                      maxWidth: math.max(0, tileExtent - inset * 2),
-                    ),
-                    child: DecoratedBox(
-                      decoration: BoxDecoration(
-                        color: Colors.black.withValues(alpha: 0.3),
-                        borderRadius: badgeRadius,
-                      ),
-                      child: Padding(
-                        padding: padding,
-                        child: FittedBox(
-                          fit: BoxFit.scaleDown,
-                          alignment: Alignment.centerRight,
-                          child: Text(
-                            _formatDuration(item.duration!),
-                            maxLines: 1,
-                            softWrap: false,
-                            overflow: TextOverflow.visible,
-                            style: durationStyle,
-                          ),
-                        ),
-                      ),
+    final content = Stack(
+      fit: StackFit.expand,
+      children: [
+        Hero(tag: item.id, child: image),
+        if (item.type == MediaItemType.video && item.duration != null)
+          Positioned(
+            right: inset,
+            bottom: inset,
+            child: ConstrainedBox(
+              constraints: BoxConstraints(
+                maxWidth: math.max(0, tileExtent - inset * 2),
+              ),
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  color: Colors.black.withValues(alpha: 0.3),
+                  borderRadius: badgeRadius,
+                ),
+                child: Padding(
+                  padding: padding,
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    alignment: Alignment.centerRight,
+                    child: Text(
+                      _formatDuration(item.duration!),
+                      maxLines: 1,
+                      softWrap: false,
+                      overflow: TextOverflow.visible,
+                      style: durationStyle,
                     ),
                   ),
                 ),
-            ],
+              ),
+            ),
           ),
-        ),
-      ),
+      ],
+    );
+
+    return ValueListenableBuilder<Set<String>>(
+      valueListenable: selectedIdsListenable,
+      builder: (context, selectedIds, _) {
+        final inSelectionMode = selectedIds.isNotEmpty;
+        final isSelected = selectedIds.contains(item.id);
+
+        return ClipRRect(
+          borderRadius: borderRadius,
+          child: Material(
+            color: Theme.of(
+              context,
+            ).colorScheme.surfaceContainerHighest.withValues(alpha: 0.25),
+            child: InkWell(
+              onTap: () {
+                if (inSelectionMode) {
+                  onToggleSelection();
+                } else {
+                  onOpen();
+                }
+              },
+              onLongPress: () {
+                if (inSelectionMode) {
+                  onOpen();
+                } else {
+                  onToggleSelection();
+                }
+              },
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  content,
+                  if (isSelected) ...[
+                    const DecoratedBox(
+                      decoration: BoxDecoration(
+                        color: Color.fromARGB(102, 0, 0, 0),
+                      ),
+                    ),
+                    const Positioned(
+                      right: 4,
+                      top: 4,
+                      child: Icon(
+                        Icons.check_circle_rounded,
+                        size: 20,
+                        color: Colors.white,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+        );
+      },
     );
   }
 
