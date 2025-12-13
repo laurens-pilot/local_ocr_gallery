@@ -415,6 +415,7 @@ class _GridRow extends StatelessWidget {
             dimension: tileExtent,
             child: _MediaTile(
               item: items[i],
+              tileExtent: tileExtent,
               repository: repository,
               thumbSizePx: thumbSizePx,
               onTap: () {
@@ -436,12 +437,14 @@ class _GridRow extends StatelessWidget {
 class _MediaTile extends StatelessWidget {
   const _MediaTile({
     required this.item,
+    required this.tileExtent,
     required this.repository,
     required this.thumbSizePx,
     required this.onTap,
   });
 
   final MediaItem item;
+  final double tileExtent;
   final MediaRepository repository;
   final int thumbSizePx;
   final VoidCallback onTap;
@@ -449,6 +452,20 @@ class _MediaTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final borderRadius = BorderRadius.circular(6);
+    final inset = (tileExtent * 0.033).clamp(3.0, 8.0);
+    final padding = EdgeInsets.symmetric(
+      horizontal: (tileExtent * 0.05).clamp(4.0, 10.0),
+      vertical: (tileExtent * 0.025).clamp(2.0, 6.0),
+    );
+    final badgeRadius = BorderRadius.circular(
+      (tileExtent * 0.1).clamp(6.0, 12.0),
+    );
+    final labelStyle = Theme.of(context).textTheme.labelSmall;
+    final durationStyle = labelStyle?.copyWith(
+      color: Colors.white,
+      fontSize:
+          (labelStyle.fontSize ?? 12) * (tileExtent / 120).clamp(0.9, 1.15),
+    );
     final image = Image(
       image: item.thumbnailProvider(repository, sizePx: thumbSizePx),
       fit: BoxFit.cover,
@@ -469,13 +486,22 @@ class _MediaTile extends StatelessWidget {
             fit: StackFit.expand,
             children: [
               Hero(tag: item.id, child: image),
-              if (item.type == MediaItemType.video)
-                const Align(
-                  alignment: Alignment.center,
-                  child: Icon(
-                    Icons.play_circle_fill_rounded,
-                    size: 42,
-                    color: Colors.white70,
+              if (item.type == MediaItemType.video && item.duration != null)
+                Positioned(
+                  right: inset,
+                  bottom: inset,
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      color: Colors.black.withValues(alpha: 0.3),
+                      borderRadius: badgeRadius,
+                    ),
+                    child: Padding(
+                      padding: padding,
+                      child: Text(
+                        _formatDuration(item.duration!),
+                        style: durationStyle,
+                      ),
+                    ),
                   ),
                 ),
             ],
@@ -483,6 +509,18 @@ class _MediaTile extends StatelessWidget {
         ),
       ),
     );
+  }
+
+  String _formatDuration(Duration duration) {
+    String twoDigits(int n) => n.toString().padLeft(2, '0');
+    final hours = duration.inHours;
+    final minutes = duration.inMinutes.remainder(60);
+    final seconds = duration.inSeconds.remainder(60);
+
+    if (hours > 0) {
+      return '$hours:${twoDigits(minutes)}:${twoDigits(seconds)}';
+    }
+    return '${duration.inMinutes}:${twoDigits(seconds)}';
   }
 }
 
