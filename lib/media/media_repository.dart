@@ -34,7 +34,7 @@ class MediaRepository {
   bool _loadingMore = false;
 
   final _entitiesById = <String, AssetEntity>{};
-  final _thumbInFlightByKey = <String, Future<Uint8List?>>{};
+  final _thumbInFlightByKey = <String, Future<Uint8List>>{};
   late final ThumbnailCache _thumbnailCache;
 
   Future<void> init() async {
@@ -139,7 +139,7 @@ class MediaRepository {
 
   AssetEntity? entityForId(String id) => _entitiesById[id];
 
-  Future<Uint8List?> getThumbnailBytes(String id, {required int sizePx}) async {
+  Future<Uint8List> getThumbnailBytes(String id, {required int sizePx}) async {
     final key = '$id@$sizePx';
     perfStats.thumbRequestStarted();
 
@@ -167,7 +167,7 @@ class MediaRepository {
     }
   }
 
-  Future<Uint8List?> _loadThumbnailBytes({
+  Future<Uint8List> _loadThumbnailBytes({
     required String id,
     required int sizePx,
     required String key,
@@ -194,25 +194,35 @@ class MediaRepository {
 
     final entity = _entitiesById[id] ?? await AssetEntity.fromId(id);
     if (entity == null) {
+      final missing = Uint8List(0);
+      await _thumbnailCache.put(key, missing);
       perfStats.thumbRequestFinished(
         result: ThumbRequestResult.miss,
         memoryBytes: _thumbnailCache.memoryBytes,
       );
-      return null;
+      return missing;
     }
 
     _entitiesById[id] = entity;
 
-    final bytes = await entity.thumbnailDataWithSize(
-      ThumbnailSize.square(sizePx),
-      quality: _thumbnailQuality,
-    );
-    if (bytes == null) {
+    Uint8List? bytes;
+    try {
+      bytes = await entity.thumbnailDataWithSize(
+        ThumbnailSize.square(sizePx),
+        quality: _thumbnailQuality,
+      );
+    } catch (_) {
+      bytes = null;
+    }
+
+    if (bytes == null || bytes.isEmpty) {
+      final missing = Uint8List(0);
+      await _thumbnailCache.put(key, missing);
       perfStats.thumbRequestFinished(
         result: ThumbRequestResult.miss,
         memoryBytes: _thumbnailCache.memoryBytes,
       );
-      return null;
+      return missing;
     }
 
     await _thumbnailCache.put(key, bytes);
