@@ -1,22 +1,10 @@
-# Local Gallery (minimal)
+# Local Gallery
 
-Offline-first, fully local photo/video gallery.
+A fast, opinionated, fully local photo/video gallery for Android + iOS.
 
-## Why these packages
-
-- `photo_manager`: native-backed media indexing + device thumbnails (MediaStore / Photos).
-- `photo_view`: lightweight zoom/pan viewer for photos.
-- `video_player`: optional, minimal video playback.
-- `path_provider` + `crypto`: tiny disk thumbnail cache (stable filenames).
-
-## Architecture (1-day scope)
-
-- `lib/media/media_repository.dart`: permission + indexing + paging + thumbnail bytes API.
-- `lib/media/thumbnail_cache.dart`: small LRU memory cache + disk cache.
-- `lib/media/thumbnail_provider.dart`: `ImageProvider` keyed by `(id, sizePx)` for Flutter `ImageCache` reuse.
-- `lib/ui/gallery/gallery_screen.dart`: sliver-based row virtualization (known extent) + pinch/slider sizing.
-- `lib/ui/viewer/viewer_screen.dart`: photo zoom + basic video playback.
-- `lib/perf/perf_overlay.dart`: thumb/cache/frame timing overlay.
+- Fully offline: no accounts, no sign-up, no network calls.
+- Performance-first: smooth scrolling and fast thumbnail loading on large libraries.
+- Minimal by design: grid + viewer only, with polished empty/error states.
 
 ## Run
 
@@ -24,4 +12,3 @@ Offline-first, fully local photo/video gallery.
 cd local_gallery
 flutter run
 ```
-
