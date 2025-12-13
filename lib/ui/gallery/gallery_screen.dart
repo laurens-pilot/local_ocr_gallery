@@ -36,6 +36,9 @@ class _GalleryScreenState extends State<GalleryScreen> {
   int? _thumbSizePxLockedWhileScaling;
   int? _lastThumbSizePx;
   bool _isScaling = false;
+  int _activePointerCount = 0;
+  bool _scrollLockedForPinch = false;
+  ScrollHoldController? _scrollHoldController;
 
   @override
   void initState() {
@@ -55,10 +58,38 @@ class _GalleryScreenState extends State<GalleryScreen> {
 
   @override
   void dispose() {
+    _scrollHoldController?.cancel();
     _scrollController.dispose();
     _scaleController.tileExtent.dispose();
     _scaleController.spacing.dispose();
     super.dispose();
+  }
+
+  void _handlePointerDown(PointerDownEvent event) {
+    _activePointerCount++;
+    if (_activePointerCount >= 2) _lockScrollForPinch();
+  }
+
+  void _handlePointerUpOrCancel(PointerEvent event) {
+    _activePointerCount = math.max(0, _activePointerCount - 1);
+    if (_activePointerCount < 2) _unlockScrollForPinch();
+  }
+
+  void _lockScrollForPinch() {
+    if (_scrollLockedForPinch) return;
+    _scrollLockedForPinch = true;
+    if (_scrollController.hasClients) {
+      _scrollHoldController ??= _scrollController.position.hold(() {});
+    }
+    setState(() {});
+  }
+
+  void _unlockScrollForPinch() {
+    if (!_scrollLockedForPinch) return;
+    _scrollLockedForPinch = false;
+    _scrollHoldController?.cancel();
+    _scrollHoldController = null;
+    setState(() {});
   }
 
   @override
@@ -210,115 +241,125 @@ class _GalleryScreenState extends State<GalleryScreen> {
                             }
                             return false;
                           },
-                          child: GestureDetector(
-                            onScaleStart: (details) {
-                              _scaleStartExtent =
-                                  _scaleController.tileExtent.value;
-                              _thumbSizePxLockedWhileScaling ??=
-                                  _lastThumbSizePx;
-                            },
-                            onScaleEnd: (_) {
-                              _scaleStartExtent = null;
-                              _thumbSizePxLockedWhileScaling = null;
-                              unawaited(
-                                widget.settings.setGalleryTileExtent(
-                                  _scaleController.tileExtent.value,
-                                ),
-                              );
-                              setState(() => _isScaling = false);
-                            },
-                            onScaleUpdate: (details) {
-                              final start = _scaleStartExtent;
-                              if (start == null) return;
-                              if (details.pointerCount < 2) return;
-                              if (!_isScaling) {
-                                setState(() => _isScaling = true);
-                              }
-                              _scaleController.setTileExtent(
-                                start *
-                                    math.pow(details.scale, 1.35).toDouble(),
-                              );
-                            },
-                            child: CustomScrollView(
-                              controller: _scrollController,
-                              cacheExtent: rowExtent * 8,
-                              slivers: [
-                                SliverPadding(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: horizontalPadding,
+                          child: Listener(
+                            behavior: HitTestBehavior.translucent,
+                            onPointerDown: _handlePointerDown,
+                            onPointerUp: _handlePointerUpOrCancel,
+                            onPointerCancel: _handlePointerUpOrCancel,
+                            child: GestureDetector(
+                              onScaleStart: (details) {
+                                _scaleStartExtent =
+                                    _scaleController.tileExtent.value;
+                                _thumbSizePxLockedWhileScaling ??=
+                                    _lastThumbSizePx;
+                              },
+                              onScaleEnd: (_) {
+                                _scaleStartExtent = null;
+                                _thumbSizePxLockedWhileScaling = null;
+                                unawaited(
+                                  widget.settings.setGalleryTileExtent(
+                                    _scaleController.tileExtent.value,
                                   ),
-                                  sliver: SliverFixedExtentList(
-                                    itemExtent: rowExtent,
-                                    delegate: SliverChildBuilderDelegate(
-                                      (context, rowIndex) {
-                                        final startIndex =
-                                            rowIndex * clampedCrossAxisCount;
-                                        final endIndex = math.min(
-                                          startIndex + clampedCrossAxisCount,
-                                          items.length,
-                                        );
-                                        final rowItems = items.sublist(
-                                          startIndex,
-                                          endIndex,
-                                        );
+                                );
+                                setState(() => _isScaling = false);
+                              },
+                              onScaleUpdate: (details) {
+                                final start = _scaleStartExtent;
+                                if (start == null) return;
+                                if (details.pointerCount < 2) return;
+                                if (!_isScaling) {
+                                  setState(() => _isScaling = true);
+                                }
+                                _scaleController.setTileExtent(
+                                  start *
+                                      math.pow(details.scale, 1.35).toDouble(),
+                                );
+                              },
+                              child: CustomScrollView(
+                                controller: _scrollController,
+                                physics: _scrollLockedForPinch
+                                    ? const NeverScrollableScrollPhysics()
+                                    : null,
+                                cacheExtent: rowExtent * 8,
+                                slivers: [
+                                  SliverPadding(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: horizontalPadding,
+                                    ),
+                                    sliver: SliverFixedExtentList(
+                                      itemExtent: rowExtent,
+                                      delegate: SliverChildBuilderDelegate(
+                                        (context, rowIndex) {
+                                          final startIndex =
+                                              rowIndex * clampedCrossAxisCount;
+                                          final endIndex = math.min(
+                                            startIndex + clampedCrossAxisCount,
+                                            items.length,
+                                          );
+                                          final rowItems = items.sublist(
+                                            startIndex,
+                                            endIndex,
+                                          );
 
+                                          return Padding(
+                                            padding: EdgeInsets.only(
+                                              bottom: spacing,
+                                            ),
+                                            child: SizedBox(
+                                              height: fittedTileExtent,
+                                              child: _GridRow(
+                                                items: rowItems,
+                                                tileExtent: fittedTileExtent,
+                                                spacing: spacing,
+                                                thumbSizePx: thumbSizePx,
+                                                repository: widget.repository,
+                                              ),
+                                            ),
+                                          );
+                                        },
+                                        childCount: rowCount,
+                                        addAutomaticKeepAlives: false,
+                                        addRepaintBoundaries: false,
+                                      ),
+                                    ),
+                                  ),
+                                  SliverToBoxAdapter(
+                                    child: ValueListenableBuilder<bool>(
+                                      valueListenable: widget
+                                          .repository
+                                          .isLoadingMoreNotifier,
+                                      builder: (context, isLoadingMore, _) {
+                                        if (!isLoadingMore) {
+                                          return SizedBox(
+                                            height: MediaQuery.paddingOf(
+                                              context,
+                                            ).bottom,
+                                          );
+                                        }
                                         return Padding(
                                           padding: EdgeInsets.only(
-                                            bottom: spacing,
+                                            top: 12,
+                                            bottom:
+                                                12 +
+                                                MediaQuery.paddingOf(
+                                                  context,
+                                                ).bottom,
                                           ),
-                                          child: SizedBox(
-                                            height: fittedTileExtent,
-                                            child: _GridRow(
-                                              items: rowItems,
-                                              tileExtent: fittedTileExtent,
-                                              spacing: spacing,
-                                              thumbSizePx: thumbSizePx,
-                                              repository: widget.repository,
+                                          child: const Center(
+                                            child: SizedBox(
+                                              width: 18,
+                                              height: 18,
+                                              child: CircularProgressIndicator(
+                                                strokeWidth: 2,
+                                              ),
                                             ),
                                           ),
                                         );
                                       },
-                                      childCount: rowCount,
-                                      addAutomaticKeepAlives: false,
-                                      addRepaintBoundaries: false,
                                     ),
                                   ),
-                                ),
-                                SliverToBoxAdapter(
-                                  child: ValueListenableBuilder<bool>(
-                                    valueListenable:
-                                        widget.repository.isLoadingMoreNotifier,
-                                    builder: (context, isLoadingMore, _) {
-                                      if (!isLoadingMore) {
-                                        return SizedBox(
-                                          height: MediaQuery.paddingOf(
-                                            context,
-                                          ).bottom,
-                                        );
-                                      }
-                                      return Padding(
-                                        padding: EdgeInsets.only(
-                                          top: 12,
-                                          bottom:
-                                              12 +
-                                              MediaQuery.paddingOf(
-                                                context,
-                                              ).bottom,
-                                        ),
-                                        child: const Center(
-                                          child: SizedBox(
-                                            width: 18,
-                                            height: 18,
-                                            child: CircularProgressIndicator(
-                                              strokeWidth: 2,
-                                            ),
-                                          ),
-                                        ),
-                                      );
-                                    },
-                                  ),
-                                ),
-                              ],
+                                ],
+                              ),
                             ),
                           ),
                         );
