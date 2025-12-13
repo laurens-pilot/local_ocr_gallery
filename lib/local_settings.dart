@@ -1,5 +1,7 @@
 import 'package:shared_preferences/shared_preferences.dart';
 
+enum GalleryViewMode { continuous, day, week, month }
+
 class LocalSettings {
   LocalSettings._(this._prefs);
 
@@ -9,6 +11,7 @@ class LocalSettings {
   static const _kGallerySpacing = 'gallery.spacing';
   static const _kGalleryAlbumIds = 'gallery.albumIds';
   static const _kGalleryAlbumIdLegacy = 'gallery.albumId';
+  static const _kGalleryViewMode = 'gallery.viewMode';
 
   static const galleryAlbumAll = '__all__';
 
@@ -20,6 +23,14 @@ class LocalSettings {
   double? get galleryTileExtent => _prefs.getDouble(_kGalleryTileExtent);
 
   double? get gallerySpacing => _prefs.getDouble(_kGallerySpacing);
+
+  GalleryViewMode get galleryViewMode {
+    final raw = _prefs.getString(_kGalleryViewMode);
+    for (final mode in GalleryViewMode.values) {
+      if (mode.name == raw) return mode;
+    }
+    return GalleryViewMode.continuous;
+  }
 
   bool get hasGalleryAlbumSelection =>
       _prefs.containsKey(_kGalleryAlbumIds) ||
@@ -40,6 +51,10 @@ class LocalSettings {
 
   Future<void> setGallerySpacing(double value) async {
     await _prefs.setDouble(_kGallerySpacing, value);
+  }
+
+  Future<void> setGalleryViewMode(GalleryViewMode value) async {
+    await _prefs.setString(_kGalleryViewMode, value.name);
   }
 
   Future<void> setGalleryAlbumAll() async {

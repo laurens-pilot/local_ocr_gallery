@@ -31,6 +31,7 @@ class GalleryScreen extends StatefulWidget {
 class _GalleryScreenState extends State<GalleryScreen> {
   late final GridScaleController _scaleController;
   final _scrollController = ScrollController();
+  late final ValueNotifier<GalleryViewMode> _viewModeNotifier;
 
   double? _scaleStartExtent;
   int? _thumbSizePxLockedWhileScaling;
@@ -46,6 +47,8 @@ class _GalleryScreenState extends State<GalleryScreen> {
   void initState() {
     super.initState();
     _scaleController = GridScaleController();
+    _viewModeNotifier = ValueNotifier(widget.settings.galleryViewMode)
+      ..addListener(_onViewModeChanged);
 
     final savedTileExtent = widget.settings.galleryTileExtent;
     if (savedTileExtent != null) {
@@ -67,6 +70,8 @@ class _GalleryScreenState extends State<GalleryScreen> {
     _quickGridControlsTimer?.cancel();
     _scrollHoldController?.cancel();
     _scrollController.dispose();
+    _viewModeNotifier.removeListener(_onViewModeChanged);
+    _viewModeNotifier.dispose();
     widget.repository.albumSelectionNotifier.removeListener(
       _onAlbumSelectionChanged,
     );
@@ -88,6 +93,19 @@ class _GalleryScreenState extends State<GalleryScreen> {
       unawaited(widget.settings.setGalleryAlbumIds(selection));
     }
 
+    if (_scrollController.hasClients) {
+      unawaited(
+        _scrollController.animateTo(
+          0,
+          duration: const Duration(milliseconds: 220),
+          curve: Curves.easeOutCubic,
+        ),
+      );
+    }
+  }
+
+  void _onViewModeChanged() {
+    unawaited(widget.settings.setGalleryViewMode(_viewModeNotifier.value));
     if (_scrollController.hasClients) {
       unawaited(
         _scrollController.animateTo(
@@ -267,6 +285,18 @@ class _GalleryScreenState extends State<GalleryScreen> {
                       ],
                     ),
                     const SizedBox(height: 12),
+                    ValueListenableBuilder<GalleryViewMode>(
+                      valueListenable: _viewModeNotifier,
+                      builder: (context, viewMode, _) {
+                        return _GalleryViewModePicker(
+                          viewMode: viewMode,
+                          surface: surface,
+                          selectedColor: selectedColor,
+                          onChanged: (next) => _viewModeNotifier.value = next,
+                        );
+                      },
+                    ),
+                    const SizedBox(height: 12),
                     _AlbumPickerListTile(
                       label: 'All photos',
                       selected: isAllSelected,
@@ -357,199 +387,313 @@ class _GalleryScreenState extends State<GalleryScreen> {
               );
             }
 
-            return ValueListenableBuilder<double>(
-              valueListenable: _scaleController.tileExtent,
-              builder: (context, tileExtent, _) {
+            return ValueListenableBuilder<GalleryViewMode>(
+              valueListenable: _viewModeNotifier,
+              builder: (context, viewMode, _) {
+                final groups = viewMode == GalleryViewMode.continuous
+                    ? const <_GalleryGroup>[]
+                    : _buildGalleryGroups(items, viewMode, now: DateTime.now());
+                final groupedLayoutCache =
+                    viewMode == GalleryViewMode.continuous
+                    ? null
+                    : _GalleryGroupedLayoutCache(groups);
+
                 return ValueListenableBuilder<double>(
-                  valueListenable: _scaleController.spacing,
-                  builder: (context, spacing, _) {
-                    return LayoutBuilder(
-                      builder: (context, constraints) {
-                        const horizontalPadding = 2.0;
-                        final contentWidth =
-                            (constraints.maxWidth - horizontalPadding * 2)
-                                .clamp(1.0, double.infinity);
+                  valueListenable: _scaleController.tileExtent,
+                  builder: (context, tileExtent, _) {
+                    return ValueListenableBuilder<double>(
+                      valueListenable: _scaleController.spacing,
+                      builder: (context, spacing, _) {
+                        return LayoutBuilder(
+                          builder: (context, constraints) {
+                            const horizontalPadding = 2.0;
+                            final contentWidth =
+                                (constraints.maxWidth - horizontalPadding * 2)
+                                    .clamp(1.0, double.infinity);
 
-                        final crossAxisCount = math.max(
-                          1,
-                          ((contentWidth + spacing) / (tileExtent + spacing))
-                              .floor(),
-                        );
-                        final clampedCrossAxisCount = math.min(
-                          8,
-                          crossAxisCount,
-                        );
+                            final crossAxisCount = math.max(
+                              1,
+                              ((contentWidth + spacing) /
+                                      (tileExtent + spacing))
+                                  .floor(),
+                            );
+                            final clampedCrossAxisCount = math.min(
+                              8,
+                              crossAxisCount,
+                            );
 
-                        final fittedTileExtent =
-                            (contentWidth -
-                                spacing * (clampedCrossAxisCount - 1)) /
-                            clampedCrossAxisCount;
+                            final fittedTileExtent =
+                                (contentWidth -
+                                    spacing * (clampedCrossAxisCount - 1)) /
+                                clampedCrossAxisCount;
 
-                        final rowExtent = fittedTileExtent + spacing;
-                        final rowCount = (items.length / clampedCrossAxisCount)
-                            .ceil();
+                            final rowExtent = fittedTileExtent + spacing;
+                            final rowCount =
+                                (items.length / clampedCrossAxisCount).ceil();
+                            final groupedLayout =
+                                viewMode == GalleryViewMode.continuous
+                                ? null
+                                : groupedLayoutCache!.layoutFor(
+                                    clampedCrossAxisCount,
+                                  );
+                            final headerExtent =
+                                viewMode == GalleryViewMode.continuous
+                                ? 0.0
+                                : _GalleryGroupHeader.extentFor(context);
 
-                        final devicePixelRatio = MediaQuery.devicePixelRatioOf(
-                          context,
-                        );
-                        const thumbSizeStepPx = 32;
-                        final rawThumbSizePx =
-                            (fittedTileExtent * devicePixelRatio).round();
-                        final clampedThumbSizePx = rawThumbSizePx.clamp(
-                          64,
-                          512,
-                        );
-                        final computedThumbSizePx =
-                            ((clampedThumbSizePx + thumbSizeStepPx ~/ 2) ~/
-                                thumbSizeStepPx) *
-                            thumbSizeStepPx;
-                        final computedThumbSizePxClamped = computedThumbSizePx
-                            .clamp(64, 512);
-                        final thumbSizePx = _isScaling
-                            ? (_thumbSizePxLockedWhileScaling ??
-                                  computedThumbSizePxClamped)
-                            : computedThumbSizePxClamped;
-                        if (!_isScaling) _lastThumbSizePx = thumbSizePx;
+                            final devicePixelRatio =
+                                MediaQuery.devicePixelRatioOf(context);
+                            const thumbSizeStepPx = 32;
+                            final rawThumbSizePx =
+                                (fittedTileExtent * devicePixelRatio).round();
+                            final clampedThumbSizePx = rawThumbSizePx.clamp(
+                              64,
+                              512,
+                            );
+                            final computedThumbSizePx =
+                                ((clampedThumbSizePx + thumbSizeStepPx ~/ 2) ~/
+                                    thumbSizeStepPx) *
+                                thumbSizeStepPx;
+                            final computedThumbSizePxClamped =
+                                computedThumbSizePx.clamp(64, 512);
+                            final thumbSizePx = _isScaling
+                                ? (_thumbSizePxLockedWhileScaling ??
+                                      computedThumbSizePxClamped)
+                                : computedThumbSizePxClamped;
+                            if (!_isScaling) _lastThumbSizePx = thumbSizePx;
 
-                        return NotificationListener<ScrollNotification>(
-                          onNotification: (notification) {
-                            if (notification.metrics.extentAfter <
-                                rowExtent * 12) {
-                              widget.repository.loadMore();
-                            }
-                            return false;
-                          },
-                          child: Listener(
-                            behavior: HitTestBehavior.translucent,
-                            onPointerDown: _handlePointerDown,
-                            onPointerUp: _handlePointerUpOrCancel,
-                            onPointerCancel: _handlePointerUpOrCancel,
-                            child: GestureDetector(
-                              onScaleStart: (details) {
-                                _scaleStartExtent =
-                                    _scaleController.tileExtent.value;
-                                _thumbSizePxLockedWhileScaling ??=
-                                    _lastThumbSizePx;
-                              },
-                              onScaleEnd: (_) {
-                                final start = _scaleStartExtent;
-                                final end = _scaleController.tileExtent.value;
-                                final didChange =
-                                    start != null && (end - start).abs() >= 1;
-                                final shouldPrompt =
-                                    _isScaling && didChange && mounted;
-
-                                _scaleStartExtent = null;
-                                _thumbSizePxLockedWhileScaling = null;
-                                unawaited(
-                                  widget.settings.setGalleryTileExtent(
-                                    _scaleController.tileExtent.value,
-                                  ),
-                                );
-                                setState(() => _isScaling = false);
-                                if (shouldPrompt) {
-                                  _showQuickGridControlsPrompt();
+                            return NotificationListener<ScrollNotification>(
+                              onNotification: (notification) {
+                                if (notification.metrics.extentAfter <
+                                    rowExtent * 12) {
+                                  widget.repository.loadMore();
                                 }
+                                return false;
                               },
-                              onScaleUpdate: (details) {
-                                final start = _scaleStartExtent;
-                                if (start == null) return;
-                                if (details.pointerCount < 2) return;
-                                if (!_isScaling) {
-                                  setState(() => _isScaling = true);
-                                }
-                                _scaleController.setTileExtent(
-                                  start *
-                                      math.pow(details.scale, 1.35).toDouble(),
-                                );
-                              },
-                              child: CustomScrollView(
-                                controller: _scrollController,
-                                physics: _scrollLockedForPinch
-                                    ? const NeverScrollableScrollPhysics()
-                                    : null,
-                                cacheExtent: rowExtent * 8,
-                                slivers: [
-                                  SliverPadding(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: horizontalPadding,
-                                    ),
-                                    sliver: SliverFixedExtentList(
-                                      itemExtent: rowExtent,
-                                      delegate: SliverChildBuilderDelegate(
-                                        (context, rowIndex) {
-                                          final startIndex =
-                                              rowIndex * clampedCrossAxisCount;
-                                          final endIndex = math.min(
-                                            startIndex + clampedCrossAxisCount,
-                                            items.length,
-                                          );
-                                          final rowItems = items.sublist(
-                                            startIndex,
-                                            endIndex,
-                                          );
+                              child: Listener(
+                                behavior: HitTestBehavior.translucent,
+                                onPointerDown: _handlePointerDown,
+                                onPointerUp: _handlePointerUpOrCancel,
+                                onPointerCancel: _handlePointerUpOrCancel,
+                                child: GestureDetector(
+                                  onScaleStart: (details) {
+                                    _scaleStartExtent =
+                                        _scaleController.tileExtent.value;
+                                    _thumbSizePxLockedWhileScaling ??=
+                                        _lastThumbSizePx;
+                                  },
+                                  onScaleEnd: (_) {
+                                    final start = _scaleStartExtent;
+                                    final end =
+                                        _scaleController.tileExtent.value;
+                                    final didChange =
+                                        start != null &&
+                                        (end - start).abs() >= 1;
+                                    final shouldPrompt =
+                                        _isScaling && didChange && mounted;
 
-                                          return Padding(
-                                            padding: EdgeInsets.only(
-                                              bottom: spacing,
-                                            ),
-                                            child: SizedBox(
-                                              height: fittedTileExtent,
-                                              child: _GridRow(
-                                                items: rowItems,
-                                                tileExtent: fittedTileExtent,
-                                                spacing: spacing,
-                                                thumbSizePx: thumbSizePx,
-                                                repository: widget.repository,
-                                              ),
-                                            ),
-                                          );
-                                        },
-                                        childCount: rowCount,
-                                        addAutomaticKeepAlives: false,
-                                        addRepaintBoundaries: false,
+                                    _scaleStartExtent = null;
+                                    _thumbSizePxLockedWhileScaling = null;
+                                    unawaited(
+                                      widget.settings.setGalleryTileExtent(
+                                        _scaleController.tileExtent.value,
                                       ),
-                                    ),
-                                  ),
-                                  SliverToBoxAdapter(
-                                    child: ValueListenableBuilder<bool>(
-                                      valueListenable: widget
-                                          .repository
-                                          .isLoadingMoreNotifier,
-                                      builder: (context, isLoadingMore, _) {
-                                        if (!isLoadingMore) {
-                                          return SizedBox(
-                                            height: MediaQuery.paddingOf(
-                                              context,
-                                            ).bottom,
-                                          );
-                                        }
-                                        return Padding(
-                                          padding: EdgeInsets.only(
-                                            top: 12,
-                                            bottom:
-                                                12 +
-                                                MediaQuery.paddingOf(
+                                    );
+                                    setState(() => _isScaling = false);
+                                    if (shouldPrompt) {
+                                      _showQuickGridControlsPrompt();
+                                    }
+                                  },
+                                  onScaleUpdate: (details) {
+                                    final start = _scaleStartExtent;
+                                    if (start == null) return;
+                                    if (details.pointerCount < 2) return;
+                                    if (!_isScaling) {
+                                      setState(() => _isScaling = true);
+                                    }
+                                    _scaleController.setTileExtent(
+                                      start *
+                                          math
+                                              .pow(details.scale, 1.35)
+                                              .toDouble(),
+                                    );
+                                  },
+                                  child: CustomScrollView(
+                                    controller: _scrollController,
+                                    physics: _scrollLockedForPinch
+                                        ? const NeverScrollableScrollPhysics()
+                                        : null,
+                                    cacheExtent: rowExtent * 8,
+                                    slivers: [
+                                      SliverPadding(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: horizontalPadding,
+                                        ),
+                                        sliver:
+                                            viewMode ==
+                                                GalleryViewMode.continuous
+                                            ? SliverFixedExtentList(
+                                                itemExtent: rowExtent,
+                                                delegate: SliverChildBuilderDelegate(
+                                                  (context, rowIndex) {
+                                                    final startIndex =
+                                                        rowIndex *
+                                                        clampedCrossAxisCount;
+                                                    final endIndex = math.min(
+                                                      startIndex +
+                                                          clampedCrossAxisCount,
+                                                      items.length,
+                                                    );
+                                                    final count =
+                                                        endIndex - startIndex;
+
+                                                    return Padding(
+                                                      padding: EdgeInsets.only(
+                                                        bottom: spacing,
+                                                      ),
+                                                      child: SizedBox(
+                                                        height:
+                                                            fittedTileExtent,
+                                                        child: _GridRow(
+                                                          items: items,
+                                                          startIndex:
+                                                              startIndex,
+                                                          count: count,
+                                                          tileExtent:
+                                                              fittedTileExtent,
+                                                          spacing: spacing,
+                                                          thumbSizePx:
+                                                              thumbSizePx,
+                                                          repository:
+                                                              widget.repository,
+                                                        ),
+                                                      ),
+                                                    );
+                                                  },
+                                                  childCount: rowCount,
+                                                  addAutomaticKeepAlives: false,
+                                                  addRepaintBoundaries: false,
+                                                ),
+                                              )
+                                            : SliverVariedExtentList.builder(
+                                                itemCount:
+                                                    groupedLayout!.childCount,
+                                                addAutomaticKeepAlives: false,
+                                                addRepaintBoundaries: false,
+                                                itemExtentBuilder: (index, _) {
+                                                  if (index < 0 ||
+                                                      index >=
+                                                          groupedLayout
+                                                              .childCount) {
+                                                    return null;
+                                                  }
+                                                  return groupedLayout
+                                                          .isHeaderElementIndex(
+                                                            index,
+                                                          )
+                                                      ? headerExtent
+                                                      : rowExtent;
+                                                },
+                                                itemBuilder: (context, elementIndex) {
+                                                  final groupIndex =
+                                                      groupedLayout
+                                                          .groupIndexFor(
+                                                            elementIndex,
+                                                          );
+                                                  final group =
+                                                      groups[groupIndex];
+                                                  final groupStartElement =
+                                                      groupedLayout
+                                                          .groupStartElementIndex[groupIndex];
+                                                  final local =
+                                                      elementIndex -
+                                                      groupStartElement;
+                                                  if (local == 0) {
+                                                    return _GalleryGroupHeader(
+                                                      title: group.header,
+                                                    );
+                                                  }
+
+                                                  final rowIndexInGroup =
+                                                      local - 1;
+                                                  final startIndex =
+                                                      group.startIndex +
+                                                      rowIndexInGroup *
+                                                          clampedCrossAxisCount;
+                                                  final remaining =
+                                                      group.count -
+                                                      rowIndexInGroup *
+                                                          clampedCrossAxisCount;
+                                                  final count = math.min(
+                                                    clampedCrossAxisCount,
+                                                    remaining,
+                                                  );
+
+                                                  return Padding(
+                                                    padding: EdgeInsets.only(
+                                                      bottom: spacing,
+                                                    ),
+                                                    child: SizedBox(
+                                                      height: fittedTileExtent,
+                                                      child: _GridRow(
+                                                        items: items,
+                                                        startIndex: startIndex,
+                                                        count: count,
+                                                        tileExtent:
+                                                            fittedTileExtent,
+                                                        spacing: spacing,
+                                                        thumbSizePx:
+                                                            thumbSizePx,
+                                                        repository:
+                                                            widget.repository,
+                                                      ),
+                                                    ),
+                                                  );
+                                                },
+                                              ),
+                                      ),
+                                      SliverToBoxAdapter(
+                                        child: ValueListenableBuilder<bool>(
+                                          valueListenable: widget
+                                              .repository
+                                              .isLoadingMoreNotifier,
+                                          builder: (context, isLoadingMore, _) {
+                                            if (!isLoadingMore) {
+                                              return SizedBox(
+                                                height: MediaQuery.paddingOf(
                                                   context,
                                                 ).bottom,
-                                          ),
-                                          child: const Center(
-                                            child: SizedBox(
-                                              width: 18,
-                                              height: 18,
-                                              child: CircularProgressIndicator(
-                                                strokeWidth: 2,
+                                              );
+                                            }
+                                            return Padding(
+                                              padding: EdgeInsets.only(
+                                                top: 12,
+                                                bottom:
+                                                    12 +
+                                                    MediaQuery.paddingOf(
+                                                      context,
+                                                    ).bottom,
                                               ),
-                                            ),
-                                          ),
-                                        );
-                                      },
-                                    ),
+                                              child: const Center(
+                                                child: SizedBox(
+                                                  width: 18,
+                                                  height: 18,
+                                                  child:
+                                                      CircularProgressIndicator(
+                                                        strokeWidth: 2,
+                                                      ),
+                                                ),
+                                              ),
+                                            );
+                                          },
+                                        ),
+                                      ),
+                                    ],
                                   ),
-                                ],
+                                ),
                               ),
-                            ),
-                          ),
+                            );
+                          },
                         );
                       },
                     );
@@ -733,9 +877,303 @@ class _GalleryScreenState extends State<GalleryScreen> {
   }
 }
 
+class _GalleryGroup {
+  const _GalleryGroup({
+    required this.startIndex,
+    required this.count,
+    required this.header,
+  });
+
+  final int startIndex;
+  final int count;
+  final String header;
+}
+
+class _GalleryGroupedLayoutCache {
+  _GalleryGroupedLayoutCache(this.groups);
+
+  final List<_GalleryGroup> groups;
+  final _cache = <int, _GalleryGroupedLayout>{};
+
+  _GalleryGroupedLayout layoutFor(int crossAxisCount) {
+    return _cache.putIfAbsent(
+      crossAxisCount,
+      () =>
+          _GalleryGroupedLayout(groups: groups, crossAxisCount: crossAxisCount),
+    );
+  }
+}
+
+class _GalleryGroupedLayout {
+  _GalleryGroupedLayout({required this.groups, required this.crossAxisCount}) {
+    final starts = <int>[];
+    var cursor = 0;
+    for (final group in groups) {
+      starts.add(cursor);
+      final rows = (group.count + crossAxisCount - 1) ~/ crossAxisCount;
+      cursor += 1 + rows;
+    }
+    groupStartElementIndex = starts;
+    childCount = cursor;
+  }
+
+  final List<_GalleryGroup> groups;
+  final int crossAxisCount;
+  late final List<int> groupStartElementIndex;
+  late final int childCount;
+
+  int groupIndexFor(int elementIndex) {
+    final starts = groupStartElementIndex;
+    var low = 0;
+    var high = starts.length;
+    while (low < high) {
+      final mid = (low + high) >> 1;
+      if (starts[mid] <= elementIndex) {
+        low = mid + 1;
+      } else {
+        high = mid;
+      }
+    }
+    return math.max(0, low - 1);
+  }
+
+  bool isHeaderElementIndex(int elementIndex) {
+    final groupIndex = groupIndexFor(elementIndex);
+    return groupStartElementIndex[groupIndex] == elementIndex;
+  }
+}
+
+class _GalleryGroupHeader extends StatelessWidget {
+  const _GalleryGroupHeader({required this.title});
+
+  final String title;
+
+  static const double _topPadding = 14;
+  static const double _bottomPadding = 10;
+
+  static double extentFor(BuildContext context) {
+    final theme = Theme.of(context);
+    final style = theme.textTheme.labelLarge;
+    final fontSize = style?.fontSize ?? 14;
+    final height = style?.height ?? 1.2;
+    final textScaler = MediaQuery.textScalerOf(context);
+    final scaledFontSize = textScaler.scale(fontSize);
+    final textHeight = scaledFontSize * height;
+    final extent = textHeight + _topPadding + _bottomPadding;
+    return extent.clamp(40.0, 84.0).ceilToDouble();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final fg = theme.colorScheme.onSurface.withValues(alpha: 0.62);
+
+    return Align(
+      alignment: Alignment.centerLeft,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(2, _topPadding, 2, _bottomPadding),
+        child: Text(
+          title,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: theme.textTheme.labelLarge?.copyWith(
+            color: fg,
+            fontWeight: FontWeight.w600,
+            letterSpacing: 0.2,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+List<_GalleryGroup> _buildGalleryGroups(
+  List<MediaItem> items,
+  GalleryViewMode viewMode, {
+  required DateTime now,
+}) {
+  if (viewMode == GalleryViewMode.continuous) return const [];
+  if (items.isEmpty) return const [];
+
+  final today = DateTime(now.year, now.month, now.day);
+  final yesterday = today.subtract(const Duration(days: 1));
+  final thisWeekStart = _startOfWeek(today);
+  final lastWeekStart = thisWeekStart.subtract(const Duration(days: 7));
+  final thisMonthStart = DateTime(today.year, today.month, 1);
+
+  final groups = <_GalleryGroup>[];
+
+  int? currentKey;
+  DateTime? currentAnchor;
+  var groupStart = 0;
+
+  for (var i = 0; i < items.length; i++) {
+    final date = _dateOnly(items[i].creationDate);
+    final anchor = switch (viewMode) {
+      GalleryViewMode.day => date,
+      GalleryViewMode.week => _startOfWeek(date),
+      GalleryViewMode.month => DateTime(date.year, date.month, 1),
+      GalleryViewMode.continuous => date,
+    };
+    final key = _groupKey(anchor, viewMode);
+
+    if (currentKey == null) {
+      currentKey = key;
+      currentAnchor = anchor;
+      groupStart = i;
+      continue;
+    }
+
+    if (key != currentKey) {
+      groups.add(
+        _GalleryGroup(
+          startIndex: groupStart,
+          count: i - groupStart,
+          header: _headerForAnchor(
+            viewMode,
+            currentAnchor!,
+            today: today,
+            yesterday: yesterday,
+            thisWeekStart: thisWeekStart,
+            lastWeekStart: lastWeekStart,
+            thisMonthStart: thisMonthStart,
+          ),
+        ),
+      );
+      currentKey = key;
+      currentAnchor = anchor;
+      groupStart = i;
+    }
+  }
+
+  final tailCount = items.length - groupStart;
+  if (tailCount > 0) {
+    groups.add(
+      _GalleryGroup(
+        startIndex: groupStart,
+        count: tailCount,
+        header: _headerForAnchor(
+          viewMode,
+          currentAnchor ?? _dateOnly(items[groupStart].creationDate),
+          today: today,
+          yesterday: yesterday,
+          thisWeekStart: thisWeekStart,
+          lastWeekStart: lastWeekStart,
+          thisMonthStart: thisMonthStart,
+        ),
+      ),
+    );
+  }
+
+  return groups;
+}
+
+int _groupKey(DateTime anchor, GalleryViewMode viewMode) {
+  return switch (viewMode) {
+    GalleryViewMode.day => _dayKey(anchor),
+    GalleryViewMode.week => _dayKey(anchor),
+    GalleryViewMode.month => _monthKey(anchor),
+    GalleryViewMode.continuous => 0,
+  };
+}
+
+int _dayKey(DateTime date) =>
+    (date.year * 10000) + (date.month * 100) + date.day;
+
+int _monthKey(DateTime date) => (date.year * 100) + date.month;
+
+DateTime _dateOnly(DateTime dateTime) =>
+    DateTime(dateTime.year, dateTime.month, dateTime.day);
+
+DateTime _startOfWeek(DateTime date) {
+  final day = _dateOnly(date);
+  final diff = (day.weekday - DateTime.monday) % 7;
+  return day.subtract(Duration(days: diff));
+}
+
+bool _sameDay(DateTime a, DateTime b) =>
+    a.year == b.year && a.month == b.month && a.day == b.day;
+
+const _weekdayAbbrev = <String>[
+  'Mon',
+  'Tue',
+  'Wed',
+  'Thu',
+  'Fri',
+  'Sat',
+  'Sun',
+];
+
+const _monthAbbrev = <String>[
+  'Jan',
+  'Feb',
+  'Mar',
+  'Apr',
+  'May',
+  'Jun',
+  'Jul',
+  'Aug',
+  'Sep',
+  'Oct',
+  'Nov',
+  'Dec',
+];
+
+String _weekday3(DateTime date) => _weekdayAbbrev[date.weekday - 1];
+
+String _month3(DateTime date) => _monthAbbrev[date.month - 1];
+
+String _headerForAnchor(
+  GalleryViewMode viewMode,
+  DateTime anchor, {
+  required DateTime today,
+  required DateTime yesterday,
+  required DateTime thisWeekStart,
+  required DateTime lastWeekStart,
+  required DateTime thisMonthStart,
+}) {
+  switch (viewMode) {
+    case GalleryViewMode.day:
+      if (_sameDay(anchor, today)) return 'Today';
+      if (_sameDay(anchor, yesterday)) return 'Yesterday';
+      return _formatDayHeader(anchor, currentYear: today.year);
+    case GalleryViewMode.week:
+      if (_sameDay(anchor, thisWeekStart)) return 'This week';
+      if (_sameDay(anchor, lastWeekStart)) return 'Last week';
+      return _formatDayHeader(anchor, currentYear: today.year);
+    case GalleryViewMode.month:
+      if (anchor.year == thisMonthStart.year &&
+          anchor.month == thisMonthStart.month) {
+        return 'This month';
+      }
+      return _formatMonthHeader(anchor, currentYear: today.year);
+    case GalleryViewMode.continuous:
+      return '';
+  }
+}
+
+String _formatDayHeader(DateTime date, {required int currentYear}) {
+  final dow = _weekday3(date);
+  final mon = _month3(date);
+  if (date.year != currentYear) {
+    return '$dow, ${date.day} $mon ${date.year}';
+  }
+  return '$dow, ${date.day} $mon';
+}
+
+String _formatMonthHeader(DateTime monthStart, {required int currentYear}) {
+  final mon = _month3(monthStart);
+  if (monthStart.year != currentYear) {
+    return '$mon ${monthStart.year}';
+  }
+  return mon;
+}
+
 class _GridRow extends StatelessWidget {
   const _GridRow({
     required this.items,
+    required this.startIndex,
+    required this.count,
     required this.tileExtent,
     required this.spacing,
     required this.thumbSizePx,
@@ -743,6 +1181,8 @@ class _GridRow extends StatelessWidget {
   });
 
   final List<MediaItem> items;
+  final int startIndex;
+  final int count;
   final double tileExtent;
   final double spacing;
   final int thumbSizePx;
@@ -750,33 +1190,35 @@ class _GridRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Row(
-      children: [
-        for (var i = 0; i < items.length; i++) ...[
-          if (i != 0) SizedBox(width: spacing),
-          SizedBox.square(
-            dimension: tileExtent,
-            child: _MediaTile(
-              item: items[i],
-              tileExtent: tileExtent,
-              repository: repository,
-              thumbSizePx: thumbSizePx,
-              onTap: () {
-                Navigator.of(context).push(
-                  MaterialPageRoute<void>(
-                    builder: (_) => ViewerScreen(
-                      repository: repository,
-                      item: items[i],
-                      heroThumbSizePx: thumbSizePx,
-                    ),
+    final children = <Widget>[];
+    for (var i = 0; i < count; i++) {
+      if (i != 0) children.add(SizedBox(width: spacing));
+      final item = items[startIndex + i];
+      children.add(
+        SizedBox.square(
+          dimension: tileExtent,
+          child: _MediaTile(
+            item: item,
+            tileExtent: tileExtent,
+            repository: repository,
+            thumbSizePx: thumbSizePx,
+            onTap: () {
+              Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                  builder: (_) => ViewerScreen(
+                    repository: repository,
+                    item: item,
+                    heroThumbSizePx: thumbSizePx,
                   ),
-                );
-              },
-            ),
+                ),
+              );
+            },
           ),
-        ],
-      ],
-    );
+        ),
+      );
+    }
+
+    return Row(children: children);
   }
 }
 
@@ -1035,6 +1477,80 @@ class _AlbumPickerListTile extends StatelessWidget {
             ],
           ),
         ),
+      ),
+    );
+  }
+}
+
+class _GalleryViewModePicker extends StatelessWidget {
+  const _GalleryViewModePicker({
+    required this.viewMode,
+    required this.surface,
+    required this.selectedColor,
+    required this.onChanged,
+  });
+
+  final GalleryViewMode viewMode;
+  final Color surface;
+  final Color selectedColor;
+  final ValueChanged<GalleryViewMode> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final labelColor = theme.colorScheme.onSurface.withValues(alpha: 0.7);
+
+    return Material(
+      color: surface,
+      borderRadius: BorderRadius.circular(14),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'View',
+              style: theme.textTheme.labelLarge?.copyWith(
+                color: labelColor,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+            const SizedBox(height: 10),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                _chip(context, GalleryViewMode.continuous, 'Continuous'),
+                _chip(context, GalleryViewMode.day, 'Day'),
+                _chip(context, GalleryViewMode.week, 'Week'),
+                _chip(context, GalleryViewMode.month, 'Month'),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _chip(BuildContext context, GalleryViewMode mode, String label) {
+    final theme = Theme.of(context);
+    final isSelected = viewMode == mode;
+    final fg = theme.colorScheme.onSurface.withValues(alpha: 0.85);
+    final selectedBg = selectedColor.withValues(alpha: 0.14);
+    final selectedFg = selectedColor;
+
+    return ChoiceChip(
+      label: Text(label),
+      selected: isSelected,
+      onSelected: (selected) {
+        if (selected) onChanged(mode);
+      },
+      showCheckmark: false,
+      visualDensity: VisualDensity.compact,
+      selectedColor: selectedBg,
+      labelStyle: theme.textTheme.labelMedium?.copyWith(
+        color: isSelected ? selectedFg : fg,
+        fontWeight: isSelected ? FontWeight.w600 : FontWeight.w500,
       ),
     );
   }
